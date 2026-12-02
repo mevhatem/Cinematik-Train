@@ -11,6 +11,13 @@ import { buildExteriorTrainConsist } from './DisVagonVeLokomotif.js';
 import { createTrainController } from './TrenKontrol.js';
 import { createGameCameraSystem } from './OyunKamera.js';
 import { createSoundSystem } from './SesSistemi.js';
+import {
+  applyHalfResBloom,
+  applyRendererOptimization,
+  attachPerfTelemetry,
+  detectDeviceProfile,
+  optimizeSceneShadows
+} from './PerformansOptimizasyon.js';
 
 function init() {
   const container = document.getElementById('app');
@@ -117,6 +124,15 @@ function init() {
   trainGroup.add(exteriorTrain.group);
   scene.add(trainGroup);
 
+  // PC & Mobile Performance Optimization (preserving Golden Hour sky, fog, god-rays & bloom quality)
+  const perfProfile = detectDeviceProfile();
+  applyRendererOptimization(renderer, perfProfile);
+  optimizeSceneShadows(scene, perfProfile);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(window.innerWidth, window.innerHeight);
+  applyHalfResBloom(bloomPass, window.innerWidth, window.innerHeight, perfProfile.bloomScale);
+  const perfTelemetry = attachPerfTelemetry(renderer, scene, perfProfile, bloomPass);
+
   // Playable 3-Mode & Legacy 1-5 Camera System (anchored at Z = 0)
   const gameCamera = createGameCameraSystem({
     camera,
@@ -155,9 +171,11 @@ function init() {
     const h = window.innerHeight;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
+    applyRendererOptimization(renderer, perfProfile);
     renderer.setSize(w, h);
+    composer.setPixelRatio(renderer.getPixelRatio());
     composer.setSize(w, h);
-    bloomPass.setSize(w, h);
+    applyHalfResBloom(bloomPass, w, h, perfProfile.bloomScale);
   });
 
   // Floating-origin endless track mileage (trainGroup fixed at Z=0, worldGroup shifts by +distanceMeters)
@@ -203,6 +221,7 @@ function init() {
     );
     atmosphere.update(elapsed, activeSpec.mode === 'exterior');
 
+    perfTelemetry.beginFrame();
     composer.render();
   }
 

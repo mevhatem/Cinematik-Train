@@ -12,6 +12,13 @@ import { createGameCameraSystem } from './OyunKamera.js';
 import { createStationSystem } from './IstasyonSistemi.js';
 import { createSoundSystem } from './SesSistemi.js';
 import { createCinemaAutopilot } from './Otopilot.js';
+import {
+  applyHalfResBloom,
+  applyRendererOptimization,
+  attachPerfTelemetry,
+  detectDeviceProfile,
+  optimizeSceneShadows
+} from './PerformansOptimizasyon.js';
 
 function init() {
   const container = document.getElementById('app');
@@ -72,6 +79,15 @@ function init() {
   trainGroup.add(exteriorTrain.group);
   scene.add(trainGroup);
 
+  // PC & Mobile Performance Optimization (preserving Golden Hour sky, fog, god-rays & bloom quality)
+  const perfProfile = detectDeviceProfile();
+  applyRendererOptimization(renderer, perfProfile);
+  optimizeSceneShadows(scene, perfProfile);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(window.innerWidth, window.innerHeight);
+  applyHalfResBloom(bloomPass, window.innerWidth, window.innerHeight, perfProfile.bloomScale);
+  const perfTelemetry = attachPerfTelemetry(renderer, scene, perfProfile, bloomPass);
+
   // Camera System + Autonomous Cinema Autopilot
   const gameCamera = createGameCameraSystem({
     camera,
@@ -93,9 +109,11 @@ function init() {
     const h = window.innerHeight;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
+    applyRendererOptimization(renderer, perfProfile);
     renderer.setSize(w, h);
+    composer.setPixelRatio(renderer.getPixelRatio());
     composer.setSize(w, h);
-    bloomPass.setSize(w, h);
+    applyHalfResBloom(bloomPass, w, h, perfProfile.bloomScale);
   });
 
   let distanceMeters = 0;
@@ -139,6 +157,7 @@ function init() {
     );
     atmosphere.update(elapsed, activeSpec.mode === 'exterior');
 
+    perfTelemetry.beginFrame();
     composer.render();
   }
 

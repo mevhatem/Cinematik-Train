@@ -379,8 +379,9 @@ export function scaleWorldStoneUVs(geometry, scale = 0.28) {
 }
 
 /**
- * Shared Custom GLSL Triplanar / World-Space Stratified Rock ShaderMaterial.
- * Uses (vWorldPos - vec3(0,0,uWorldZOffset)) so strata stay locked to canyon rock during floating-origin scroll.
+ * Shared Custom GLSL Triplanar / World-Space Multi-Biome Terrain ShaderMaterial.
+ * Uses (vWorldPos - vec3(0,0,uWorldZOffset)) so strata & meadow patches stay locked during floating-origin scroll.
+ * Blends seamlessly across Canyon (x), Flowery Green Valley (y), and Alpine Town (z) via vertex attribute aBiome.
  */
 export function createStratifiedRockMaterial() {
   return new THREE.ShaderMaterial({
@@ -392,9 +393,11 @@ export function createStratifiedRockMaterial() {
       uWorldZOffset: { value: 0.0 }
     },
     vertexShader: /* glsl */ `
+      attribute vec3 aBiome;
       varying vec3 vWorldPos;
       varying vec3 vTrackPos;
       varying vec3 vWorldNormal;
+      varying vec3 vBiome;
       varying float vFogDepth;
       uniform float uWorldZOffset;
       void main() {
@@ -402,6 +405,7 @@ export function createStratifiedRockMaterial() {
         vWorldPos = wp.xyz;
         vTrackPos = vec3(wp.x, wp.y, wp.z - uWorldZOffset);
         vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        vBiome = aBiome;
         vec4 mvPos = viewMatrix * wp;
         vFogDepth = -mvPos.z;
         gl_Position = projectionMatrix * mvPos;
@@ -416,6 +420,7 @@ export function createStratifiedRockMaterial() {
       varying vec3 vWorldPos;
       varying vec3 vTrackPos;
       varying vec3 vWorldNormal;
+      varying vec3 vBiome;
       varying float vFogDepth;
 
       float hash3(vec3 p) {
@@ -447,25 +452,32 @@ export function createStratifiedRockMaterial() {
       }
 
       void main() {
-        vec3 N = normalize(vWorldNormal);
+        vec3 Nbase = normalize(vWorldNormal);
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 L = normalize(uSunDir);
 
-        // High-contrast triplanar 3D rock fracture & sedimentary strata normal perturbation in track coordinates
+        float bSum = vBiome.x + vBiome.y + vBiome.z;
+        vec3 bw = bSum > 0.01 ? vBiome / bSum : vec3(1.0, 0.0, 0.0);
+
+        // Triplanar 3D rock fracture & sedimentary strata in track coordinates
         float nMacro = fbm3(vTrackPos * 0.055);
         float nMicro = fbm3(vTrackPos * 0.38);
         float epsN = 0.07;
         float nX = fbm3((vTrackPos + vec3(epsN, 0.0, 0.0)) * 0.38);
         float nY = fbm3((vTrackPos + vec3(0.0, epsN, 0.0)) * 0.38);
         float nZ = fbm3((vTrackPos + vec3(0.0, 0.0, epsN)) * 0.38);
-        vec3 rockGrad = vec3(nX - nMicro, nY - nMicro, nZ - nMicro) / epsN;
+        vec3 microGrad = vec3(nX - nMicro, nY - nMicro, nZ - nMicro) / epsN;
 
         float strataCoord = vTrackPos.y * 0.52 + nMacro * 2.6;
         float strataRidge = cos(strataCoord * 3.8) * 0.5 + cos(strataCoord * 9.5) * 0.25;
-        rockGrad.y += strataRidge * 0.75;
+        vec3 rockGrad = microGrad + vec3(0.0, strataRidge * 0.75, 0.0);
 
-        N = normalize(N - (rockGrad - N * dot(N, rockGrad)) * 0.85);
+        vec3 Nrock = normalize(Nbase - (rockGrad - Nbase * dot(Nbase, rockGrad)) * 0.85);
+        vec3 Ngrass = normalize(Nbase - (microGrad - Nbase * dot(Nbase, microGrad)) * 0.26);
+        float softMix = clamp(bw.y * 0.88 + bw.z * 0.62, 0.0, 1.0);
+        vec3 N = normalize(mix(Nrock, Ngrass, softMix * smoothstep(0.35, 0.72, Nbase.y)));
 
+        // 1) Kizil Kanyon: Stratified terracotta cliffs
         float band1 = smoothstep(0.25, 0.75, 0.5 + 0.5 * sin(strataCoord * 2.2));
         float band2 = smoothstep(0.3, 0.7, 0.5 + 0.5 * cos(strataCoord * 5.8 + nMicro * 2.2));
         float band3 = smoothstep(0.35, 0.85, 0.5 + 0.5 * sin(strataCoord * 12.5));
@@ -476,13 +488,33 @@ export function createStratifiedRockMaterial() {
         vec3 burntOchre  = vec3(0.48, 0.165, 0.048);
         vec3 buffSand    = vec3(0.70, 0.36, 0.135);
 
-        vec3 rockCol = mix(deepTerra, burntOchre, band1);
-        rockCol = mix(rockCol, buffSand, band2 * 0.65);
-        rockCol = mix(rockCol, deepTerra * 0.65, band3 * 0.38);
-        rockCol = mix(umberBasalt, rockCol, 0.28 + 0.72 * fissure);
+        vec3 canyonCol = mix(deepTerra, burntOchre, band1);
+        canyonCol = mix(canyonCol, buffSand, band2 * 0.65);
+        canyonCol = mix(canyonCol, deepTerra * 0.65, band3 * 0.38);
+        canyonCol = mix(umberBasalt, canyonCol, 0.28 + 0.72 * fissure);
 
-        float flatSlope = smoothstep(0.52, 0.88, N.y);
-        rockCol = mix(rockCol * 0.88, buffSand * 0.72, flatSlope * 0.42);
+        float flatSlope = smoothstep(0.52, 0.88, Nrock.y);
+        canyonCol = mix(canyonCol * 0.88, buffSand * 0.72, flatSlope * 0.42);
+
+        // 2) Cicekli Yesil Vadi: Rich deep emerald & sunlit alpine meadow green (stays lush green under golden-hour sun)
+        vec3 deepPineMoss  = vec3(0.024, 0.245, 0.038);
+        vec3 sunlitMeadow  = vec3(0.068, 0.445, 0.058);
+        vec3 goldenMeadow  = vec3(0.115, 0.540, 0.082);
+        vec3 alpineOutcrop = vec3(0.155, 0.175, 0.120);
+
+        float meadowPatch = smoothstep(0.24, 0.76, nMacro);
+        vec3 valleyGrass = mix(deepPineMoss, sunlitMeadow, meadowPatch);
+        valleyGrass = mix(valleyGrass, goldenMeadow, smoothstep(0.40, 0.85, nMicro) * 0.52);
+        float valleySteep = 1.0 - smoothstep(0.24, 0.52, Nbase.y);
+        vec3 valleyCol = mix(valleyGrass, alpineOutcrop, valleySteep * 0.72);
+
+        // 3) Dag Kasabasi: Lush alpine pasture green + warm mountain stone on steep slopes
+        vec3 townPasture = mix(vec3(0.052, 0.340, 0.048), vec3(0.105, 0.460, 0.072), meadowPatch);
+        vec3 townStone   = mix(vec3(0.19, 0.175, 0.145), buffSand * 0.48, band1 * 0.45);
+        float townSteep  = 1.0 - smoothstep(0.28, 0.58, Nbase.y);
+        vec3 townCol = mix(townPasture, townStone, townSteep * 0.72);
+
+        vec3 rockCol = canyonCol * bw.x + valleyCol * bw.y + townCol * bw.z;
 
         float wetBand = 1.0 - smoothstep(uRiverY - 0.4, uRiverY + 2.2, vTrackPos.y);
         rockCol *= mix(1.0, 0.28, wetBand);
@@ -493,8 +525,10 @@ export function createStratifiedRockMaterial() {
 
         vec3 sunColor = vec3(1.65, 0.86, 0.34);
         vec3 skyAmbient = mix(vec3(0.11, 0.048, 0.028), vec3(0.14, 0.095, 0.19), N.y * 0.5 + 0.5);
+        float greenFactor = clamp(bw.y + bw.z * 0.85, 0.0, 1.0);
+        skyAmbient = mix(skyAmbient, vec3(0.06, 0.22, 0.07), greenFactor * 0.55);
 
-        vec3 lit = rockCol * (skyAmbient * 0.75 + vec3(0.22, 0.095, 0.045) * canyonBounce * 0.55 + sunColor * NdotL * 1.25);
+        vec3 lit = rockCol * (skyAmbient * 0.82 + vec3(0.22, 0.095, 0.045) * canyonBounce * 0.55 + sunColor * NdotL * 1.25);
         lit += vec3(0.95, 0.46, 0.15) * rim * 0.24;
 
         float valleyMist = (1.0 - smoothstep(uRiverY - 1.0, uRiverY + 14.0, vTrackPos.y)) * 0.42;
