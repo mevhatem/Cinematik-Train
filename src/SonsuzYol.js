@@ -599,10 +599,10 @@ function createSharedChunkAssets(baseMaterials) {
   scaleWorldStoneUVs(tunnelBarrelGeo, 0.3);
 
   const portalShape = new THREE.Shape();
-  portalShape.moveTo(-4.2, deckY - 0.4);
-  portalShape.lineTo(4.2, deckY - 0.4);
-  portalShape.lineTo(3.8, 5.8);
-  portalShape.quadraticCurveTo(0, 6.7, -3.8, 5.8);
+  portalShape.moveTo(-4.45, deckY - 0.4);
+  portalShape.lineTo(4.45, deckY - 0.4);
+  portalShape.lineTo(4.1, 5.9);
+  portalShape.quadraticCurveTo(0, 6.8, -4.1, 5.9);
   portalShape.closePath();
   portalShape.holes.push(barrelHole);
   const tunnelPortalGeo = new THREE.ExtrudeGeometry(portalShape, {
@@ -1307,6 +1307,14 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
       const b = a + 1;
       const c = a + (segX + 1);
       const d = c + 1;
+      if (arch === 'tunnel') {
+        const xMid = (tPos[a * 3] + tPos[b * 3]) * 0.5;
+        const zMid = (tPos[a * 3 + 2] + tPos[c * 3 + 2]) * 0.5;
+        const minY = Math.min(tPos[a * 3 + 1], tPos[b * 3 + 1], tPos[c * 3 + 1], tPos[d * 3 + 1]);
+        if (Math.abs(xMid) < 3.6 && Math.abs(zMid) < 38.0 && minY < 5.7) {
+          continue;
+        }
+      }
       tIdx.push(a, b, c, b, d, c);
     }
   }
