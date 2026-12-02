@@ -1,0 +1,212 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { createCoachMaterialLibrary, setupLightingAndPost } from './MateryalVeIsik.js';
+import { COACH_LAYOUT, buildCoachShell } from './VagonGovde.js';
+import { buildSeatsAndTables } from './KoltukVeMasa.js';
+import { buildCurtainsAndAccessories } from './PerdeVeAksesuar.js';
+import { createExteriorAtmosphere, setAtmosphereMode } from './DisAtmosfer.js';
+import { createEndlessWorld } from './SonsuzYol.js';
+import { createStationSystem } from './IstasyonSistemi.js';
+import { buildExteriorTrainConsist } from './DisVagonVeLokomotif.js';
+import { createTrainController } from './TrenKontrol.js';
+import { createGameCameraSystem } from './OyunKamera.js';
+import { createSoundSystem } from './SesSistemi.js';
+
+function init() {
+  const container = document.getElementById('app');
+  const hudEl = document.getElementById('hud');
+  const driveHudEl = document.getElementById('drive-hud');
+  const stationHudEl = document.getElementById('station-hud');
+  const soundHudEl = document.getElementById('sound-hud');
+  const soundBtnEl = document.getElementById('sound-btn');
+  const viewButtons = Array.from(document.querySelectorAll('#hud .preset-btn'));
+
+  const stNameEl = document.getElementById('station-name');
+  const stStatusEl = document.getElementById('station-status');
+  const stPassengersEl = document.getElementById('stat-passengers');
+  const stScoreEl = document.getElementById('stat-score');
+  const stDistanceEl = document.getElementById('stat-distance');
+
+  const scene = new THREE.Scene();
+
+  const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 1400);
+
+  const renderer = new THREE.WebGLRenderer({
+    antialias: true,
+    powerPreference: 'high-performance'
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  container.insertBefore(renderer.domElement, stationHudEl);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.06;
+
+  // Golden Hour Exterior Atmosphere
+  const atmosphere = createExteriorAtmosphere(scene);
+  setAtmosphereMode(scene, 'exterior');
+
+  // Build PBR materials, lighting & post-processing (Phase 1 interior lights grouped in trainGroup)
+  const materials = createCoachMaterialLibrary();
+  const { composer, bloomPass, lightGroup } = setupLightingAndPost(renderer, scene, camera, COACH_LAYOUT, {
+    addExteriorFallback: false
+  });
+
+  // Real Train Audio System + Train Driving Physics & Steam Whistle Controller
+  const soundSystem = createSoundSystem();
+  const trainController = createTrainController({ soundSystem });
+  trainController.bindHud({
+    speedValue: document.getElementById('speed-value'),
+    needle: document.getElementById('speed-needle'),
+    statusBadge: document.getElementById('status-badge'),
+    leverTrack: document.getElementById('lever-track'),
+    leverKnob: document.getElementById('lever-knob'),
+    leverFill: document.getElementById('lever-fill'),
+    whistleBtn: document.getElementById('whistle-btn')
+  });
+
+  if (soundBtnEl) {
+    const syncSoundBtn = () => {
+      const muted = soundSystem.isMuted();
+      soundBtnEl.classList.toggle('muted', muted);
+      const iconEl = soundBtnEl.querySelector('.sound-icon');
+      if (iconEl) iconEl.textContent = muted ? '🔇' : '🔊';
+    };
+    soundBtnEl.addEventListener('click', () => {
+      soundSystem.toggleMute();
+      syncSoundBtn();
+    });
+    syncSoundBtn();
+  }
+
+  // Mountain Station Passenger Boarding System
+  const stationSystem = createStationSystem({
+    onBoardingComplete({ phase }) {
+      if (phase === 'start') {
+        trainController.playStationChime();
+      }
+    },
+    onHudUpdate(info) {
+      if (stNameEl) stNameEl.textContent = info.eyebrowLabel;
+      if (stStatusEl) {
+        stStatusEl.textContent = info.statusText;
+        stStatusEl.dataset.mode = info.statusMode;
+      }
+      if (stPassengersEl) stPassengersEl.textContent = String(info.passengers);
+      if (stScoreEl) stScoreEl.textContent = String(info.score);
+      if (stDistanceEl) stDistanceEl.textContent = `${info.distanceKm.toFixed(2)} km`;
+    }
+  });
+
+  // Endless Floating-Origin Canyon, Viaduct, Station Shelf & Rock Tunnel World
+  const endlessWorld = createEndlessWorld(materials, stationSystem);
+  scene.add(endlessWorld.worldGroup);
+
+  // Orient-Express Train Consist Permanently Anchored at Floating Origin Z = 0
+  const trainGroup = new THREE.Group();
+  trainGroup.name = 'OrientExpressTrain';
+  trainGroup.position.set(0, 0, 0);
+
+  trainGroup.add(buildCoachShell(materials, COACH_LAYOUT));
+  trainGroup.add(buildSeatsAndTables(materials, COACH_LAYOUT));
+  trainGroup.add(buildCurtainsAndAccessories(materials, COACH_LAYOUT));
+  trainGroup.add(lightGroup);
+
+  const exteriorTrain = buildExteriorTrainConsist(materials);
+  trainGroup.add(exteriorTrain.group);
+  scene.add(trainGroup);
+
+  // Playable 3-Mode & Legacy 1-5 Camera System (anchored at Z = 0)
+  const gameCamera = createGameCameraSystem({
+    camera,
+    controls,
+    scene,
+    setAtmosphereMode,
+    onViewChange(activeId) {
+      viewButtons.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.view === activeId);
+      });
+    }
+  });
+
+  viewButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      gameCamera.setView(btn.dataset.view);
+    });
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+    if (e.key === 'c' || e.key === 'C') {
+      gameCamera.cyclePlayableMode();
+    } else if (['1', '2', '3', '4', '5'].includes(e.key)) {
+      gameCamera.setView(e.key);
+    } else if (e.key === 'h' || e.key === 'H') {
+      hudEl.classList.toggle('hidden');
+      driveHudEl.classList.toggle('hidden');
+      stationHudEl.classList.toggle('hidden');
+      soundHudEl?.classList.toggle('hidden');
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+    composer.setSize(w, h);
+    bloomPass.setSize(w, h);
+  });
+
+  // Floating-origin endless track mileage (trainGroup fixed at Z=0, worldGroup shifts by +distanceMeters)
+  let distanceMeters = 0;
+
+  const clock = new THREE.Clock();
+
+  function animate() {
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.05);
+    const elapsed = clock.elapsedTime;
+
+    // 1. Update locomotive throttle/brake physics & rail audio
+    trainController.update(dt);
+    const activeSpeed = trainController.getSpeedMs();
+
+    // 2. Advance endless world smoothly past the anchored train
+    distanceMeters += activeSpeed * dt;
+    const travelZ = -distanceMeters; // signed forward travel along -Z for wheel & rod phase
+
+    // 3. Stream seamless canyon/viaduct/station/tunnel chunks & station boarding logic
+    endlessWorld.update(elapsed, distanceMeters, scene.fog ? scene.fog.density : 0.0046);
+    stationSystem.update(dt, distanceMeters, trainController.getSpeedKmh());
+
+    // 4. Update playable camera, audio & train mechanisms
+    gameCamera.update(dt);
+    const activeSpec = gameCamera.getActiveSpec();
+    const isInterior = activeSpec.mode === 'interior' || activeSpec.id === 'cab';
+    soundSystem.update(dt, {
+      speedKmh: trainController.getSpeedKmh(),
+      regulator: trainController.getRegulator(),
+      isInterior
+    });
+
+    exteriorTrain.update(
+      dt,
+      elapsed,
+      travelZ,
+      activeSpeed,
+      activeSpec.showExteriorFX,
+      trainController.isWhistleActive(),
+      trainController.getRegulator()
+    );
+    atmosphere.update(elapsed, activeSpec.mode === 'exterior');
+
+    composer.render();
+  }
+
+  animate();
+}
+
+init();
