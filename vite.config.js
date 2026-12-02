@@ -4,7 +4,8 @@ import { defineConfig } from 'vite';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  base: command === 'build' ? '/Cinematik-Train/' : '/',
   build: {
     rollupOptions: {
       input: {
@@ -13,4 +14,4 @@ export default defineConfig({
       }
     }
   }
-});
+}));

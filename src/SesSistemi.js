@@ -1,11 +1,13 @@
+const BASE = import.meta.env.BASE_URL;
+
 const SOUND_URLS = {
-  whistle01: '/sounds/whistle-01.wav',
-  whistle02: '/sounds/whistle-02.wav',
-  whistle03: '/sounds/whistle-03.wav',
-  steamDeparture: '/sounds/steam-departure.wav',
-  railLoop: '/sounds/rail-loop.mp3',
-  brakeShort: '/sounds/brake-short.mp3',
-  brakeLong: '/sounds/brake-long.mp3',
+  whistle01: `${BASE}sounds/whistle-01.wav`,
+  whistle02: `${BASE}sounds/whistle-02.wav`,
+  whistle03: `${BASE}sounds/whistle-03.wav`,
+  steamDeparture: `${BASE}sounds/steam-departure.wav`,
+  railLoop: `${BASE}sounds/rail-loop.mp3`,
+  brakeShort: `${BASE}sounds/brake-short.mp3`,
+  brakeLong: `${BASE}sounds/brake-long.mp3`,
 };
 
 const WHISTLE_KEYS = ['whistle01', 'whistle02', 'whistle03'];
