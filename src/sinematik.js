@@ -4,6 +4,7 @@ import { createCoachMaterialLibrary, setupLightingAndPost } from './MateryalVeIs
 import { COACH_LAYOUT, buildCoachShell } from './VagonGovde.js';
 import { buildSeatsAndTables } from './KoltukVeMasa.js';
 import { buildCurtainsAndAccessories } from './PerdeVeAksesuar.js';
+import { buildLivingInteriorDetails } from './IcMekanDetay.js';
 import { createExteriorAtmosphere, setAtmosphereMode } from './DisAtmosfer.js';
 import { createEndlessWorld, getTrackYaw, sampleTrackArcPoint } from './SonsuzYol.js';
 import { buildExteriorTrainConsist } from './DisVagonVeLokomotif.js';
@@ -72,9 +73,17 @@ function init() {
 
   const diningCarGroup = new THREE.Group();
   diningCarGroup.name = 'HeroDiningCar';
-  diningCarGroup.add(buildCoachShell(materials, COACH_LAYOUT));
-  diningCarGroup.add(buildSeatsAndTables(materials, COACH_LAYOUT));
-  diningCarGroup.add(buildCurtainsAndAccessories(materials, COACH_LAYOUT));
+  const coachShell = buildCoachShell(materials, COACH_LAYOUT);
+  const seatsAndTables = buildSeatsAndTables(materials, COACH_LAYOUT);
+  const curtainsAndAcc = buildCurtainsAndAccessories(materials, COACH_LAYOUT);
+  const livingDetails = buildLivingInteriorDetails(materials, COACH_LAYOUT, {
+    tableLamps: curtainsAndAcc.userData.tableLamps,
+    foreDoorPivot: coachShell.userData.foreDoorPivot
+  });
+  diningCarGroup.add(coachShell);
+  diningCarGroup.add(seatsAndTables);
+  diningCarGroup.add(curtainsAndAcc);
+  diningCarGroup.add(livingDetails.group);
   diningCarGroup.add(lightGroup);
 
   const exteriorTrain = buildExteriorTrainConsist(materials);
@@ -147,8 +156,9 @@ function init() {
     );
     stationSystem.update(dt, distanceMeters, trainController.getSpeedKmh());
 
-    // 3. Articulate train consist along curved track, camera, audio & atmosphere
+    // 3. Articulate train consist along curved track, living interior details, camera & audio
     diningCarGroup.rotation.y = getTrackYaw(travelZ);
+    livingDetails.update(dt, elapsed);
     exteriorTrain.update(
       dt,
       elapsed,

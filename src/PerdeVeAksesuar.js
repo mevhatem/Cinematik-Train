@@ -495,6 +495,8 @@ function createTableLampBuilder(materials) {
 
   return function createTableLamp() {
     const lamp = new THREE.Group();
+    const lampShadeMat = silkShadeMat.clone();
+    const lampBulbMat = bulbMat.clone();
 
     const base = new THREE.Mesh(lampBaseGeo, materials.brass);
     base.castShadow = true;
@@ -504,7 +506,7 @@ function createTableLampBuilder(materials) {
     lamp.add(new THREE.Mesh(harpGeo, materials.brass));
     lamp.add(new THREE.Mesh(topFinialGeo, materials.brass));
 
-    const shade = new THREE.Mesh(shadeGeo, silkShadeMat);
+    const shade = new THREE.Mesh(shadeGeo, lampShadeMat);
     shade.position.y = 0.225;
     lamp.add(shade);
 
@@ -516,14 +518,24 @@ function createTableLampBuilder(materials) {
     topRing.position.y = 0.37;
     lamp.add(topRing);
 
-    const bulb = new THREE.Mesh(bulbGeo, bulbMat);
+    const bulb = new THREE.Mesh(bulbGeo, lampBulbMat);
     bulb.position.y = 0.255;
     lamp.add(bulb);
 
     // Intimate warm pool casting golden glow onto tablecloth, crystal, and nearby velvet seats
     const light = new THREE.PointLight(0xffb454, 0.78, 2.3, 1.72);
+    light.castShadow = false;
     light.position.set(0, 0.285, 0);
     lamp.add(light);
+
+    lamp.userData.lampControl = {
+      light,
+      shadeMat: lampShadeMat,
+      bulbMat: lampBulbMat,
+      baseIntensity: 0.78,
+      baseEmissive: 0.46,
+      isOn: true
+    };
 
     return lamp;
   };
@@ -810,6 +822,7 @@ export function buildCurtainsAndAccessories(materials, layout) {
 
   const tableOffsetX = 0.96;
   const tableTopY = layout.tableHeightY + 0.005;
+  const tableLamps = [];
 
   for (const side of [-1, 1]) {
     for (const bayZ of layout.bayZPositions) {
@@ -824,6 +837,15 @@ export function buildCurtainsAndAccessories(materials, layout) {
       const lamp = createLamp();
       lamp.position.set(side * (tableOffsetX + 0.24), tableTopY, bayZ);
       group.add(lamp);
+      if (lamp.userData.lampControl) {
+        tableLamps.push({
+          ...lamp.userData.lampControl,
+          group: lamp,
+          localPos: lamp.position.clone(),
+          side,
+          bayZ
+        });
+      }
 
       // Tableware place settings + brass bud vase
       const tableware = createTableware();
@@ -833,5 +855,6 @@ export function buildCurtainsAndAccessories(materials, layout) {
     }
   }
 
+  group.userData.tableLamps = tableLamps;
   return group;
 }

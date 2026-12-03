@@ -16,6 +16,7 @@ export function createTrainController({ onWhistleChange, soundSystem } = {}) {
   const keys = { w: false, s: false, b: false };
   let hudWhistleHeld = false;
   let hudEls = null;
+  let drivingKeysEnabled = true;
 
   function triggerWhistle(duration = 1.2) {
     soundSystem?.playWhistle?.();
@@ -44,10 +45,10 @@ export function createTrainController({ onWhistleChange, soundSystem } = {}) {
 
   function onKeyDown(e) {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
-    if (e.key === 'w' || e.key === 'W') {
+    if ((e.key === 'w' || e.key === 'W') && drivingKeysEnabled) {
       soundSystem?.unlock?.();
       keys.w = true;
-    } else if (e.key === 's' || e.key === 'S') {
+    } else if ((e.key === 's' || e.key === 'S') && drivingKeysEnabled) {
       soundSystem?.unlock?.();
       keys.s = true;
     } else if (e.key === 'b' || e.key === 'B') {
@@ -198,10 +199,19 @@ export function createTrainController({ onWhistleChange, soundSystem } = {}) {
     updateHud();
   }
 
+  function setDrivingKeysEnabled(enabled) {
+    drivingKeysEnabled = Boolean(enabled);
+    if (!drivingKeysEnabled) {
+      keys.w = false;
+      keys.s = false;
+    }
+  }
+
   return {
     update,
     bindHud,
     setRegulator,
+    setDrivingKeysEnabled,
     triggerWhistle,
     playStationChime,
     toggleMute,

@@ -4,6 +4,7 @@ import { createCoachMaterialLibrary, setupLightingAndPost } from './MateryalVeIs
 import { COACH_LAYOUT, buildCoachShell } from './VagonGovde.js';
 import { buildSeatsAndTables } from './KoltukVeMasa.js';
 import { buildCurtainsAndAccessories } from './PerdeVeAksesuar.js';
+import { buildLivingInteriorDetails } from './IcMekanDetay.js';
 import { createExteriorAtmosphere, setAtmosphereMode } from './DisAtmosfer.js';
 import { createEndlessWorld, getTrackYaw, sampleTrackArcPoint } from './SonsuzYol.js';
 import { createStationSystem } from './IstasyonSistemi.js';
@@ -26,6 +27,7 @@ function init() {
   const stationHudEl = document.getElementById('station-hud');
   const soundHudEl = document.getElementById('sound-hud');
   const soundBtnEl = document.getElementById('sound-btn');
+  const interactPromptEl = document.getElementById('interact-prompt');
   const viewButtons = Array.from(document.querySelectorAll('#hud .preset-btn'));
 
   const stNameEl = document.getElementById('station-name');
@@ -117,9 +119,17 @@ function init() {
 
   const diningCarGroup = new THREE.Group();
   diningCarGroup.name = 'HeroDiningCar';
-  diningCarGroup.add(buildCoachShell(materials, COACH_LAYOUT));
-  diningCarGroup.add(buildSeatsAndTables(materials, COACH_LAYOUT));
-  diningCarGroup.add(buildCurtainsAndAccessories(materials, COACH_LAYOUT));
+  const coachShell = buildCoachShell(materials, COACH_LAYOUT);
+  const seatsAndTables = buildSeatsAndTables(materials, COACH_LAYOUT);
+  const curtainsAndAcc = buildCurtainsAndAccessories(materials, COACH_LAYOUT);
+  const livingDetails = buildLivingInteriorDetails(materials, COACH_LAYOUT, {
+    tableLamps: curtainsAndAcc.userData.tableLamps,
+    foreDoorPivot: coachShell.userData.foreDoorPivot
+  });
+  diningCarGroup.add(coachShell);
+  diningCarGroup.add(seatsAndTables);
+  diningCarGroup.add(curtainsAndAcc);
+  diningCarGroup.add(livingDetails.group);
   diningCarGroup.add(lightGroup);
 
   const exteriorTrain = buildExteriorTrainConsist(materials);
@@ -137,7 +147,9 @@ function init() {
   applyHalfResBloom(bloomPass, window.innerWidth, window.innerHeight, perfProfile.bloomScale);
   const perfTelemetry = attachPerfTelemetry(renderer, scene, perfProfile, bloomPass);
 
-  // Playable 3-Mode & Legacy 1-5 Camera System (anchored at Z = 0)
+  let hudHidden = false;
+
+  // Playable 4-Mode & Legacy 1-5 Camera System (anchored at Z = 0)
   const gameCamera = createGameCameraSystem({
     camera,
     controls,
@@ -147,6 +159,10 @@ function init() {
       viewButtons.forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.view === activeId);
       });
+      trainController.setDrivingKeysEnabled(activeId !== 'walk');
+      if (activeId !== 'walk' && interactPromptEl) {
+        interactPromptEl.classList.add('hidden');
+      }
     }
   });
 
@@ -160,13 +176,18 @@ function init() {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
     if (e.key === 'c' || e.key === 'C') {
       gameCamera.cyclePlayableMode();
+    } else if ((e.key === 'e' || e.key === 'E') && gameCamera.getActiveViewId() === 'walk') {
+      const nearest = livingDetails.getNearestInteractable(gameCamera.getWalkLocalPos());
+      if (nearest) livingDetails.interact(nearest);
     } else if (['1', '2', '3', '4', '5'].includes(e.key)) {
       gameCamera.setView(e.key);
     } else if (e.key === 'h' || e.key === 'H') {
-      hudEl.classList.toggle('hidden');
-      driveHudEl.classList.toggle('hidden');
-      stationHudEl.classList.toggle('hidden');
-      soundHudEl?.classList.toggle('hidden');
+      hudHidden = !hudHidden;
+      hudEl.classList.toggle('hidden', hudHidden);
+      driveHudEl.classList.toggle('hidden', hudHidden);
+      stationHudEl.classList.toggle('hidden', hudHidden);
+      soundHudEl?.classList.toggle('hidden', hudHidden);
+      if (hudHidden && interactPromptEl) interactPromptEl.classList.add('hidden');
     }
   });
 
@@ -211,8 +232,9 @@ function init() {
     );
     stationSystem.update(dt, distanceMeters, trainController.getSpeedKmh());
 
-    // 4. Articulate train consist along curved track & update camera, audio & mechanisms
+    // 4. Articulate train consist along curved track & update interior details, camera, audio
     diningCarGroup.rotation.y = getTrackYaw(travelZ);
+    livingDetails.update(dt, elapsed);
     const activeSpec = gameCamera.getActiveSpec();
     exteriorTrain.update(
       dt,
@@ -228,6 +250,20 @@ function init() {
       diningCarGroup,
       locoGroup: exteriorTrain.locoGroup
     });
+
+    if (interactPromptEl) {
+      if (activeSpec.id === 'walk' && !hudHidden) {
+        const nearest = livingDetails.getNearestInteractable(gameCamera.getWalkLocalPos());
+        if (nearest) {
+          interactPromptEl.textContent = nearest.label;
+          interactPromptEl.classList.remove('hidden');
+        } else {
+          interactPromptEl.classList.add('hidden');
+        }
+      } else {
+        interactPromptEl.classList.add('hidden');
+      }
+    }
     const isInterior = activeSpec.mode === 'interior' || activeSpec.id === 'cab';
     soundSystem.update(dt, {
       speedKmh: trainController.getSpeedKmh(),

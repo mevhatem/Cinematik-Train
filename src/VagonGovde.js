@@ -1483,6 +1483,8 @@ function buildBulkheads(materials, layout) {
   ]);
   const handleGeo = new THREE.TubeGeometry(handleCurve, 20, 0.009, 14, false);
 
+  let foreDoorPivot = null;
+
   for (const end of [
     { z: layout.frontBulkheadZ, dir: 1 },
     { z: layout.backBulkheadZ, dir: -1 }
@@ -1499,9 +1501,14 @@ function buildBulkheads(materials, layout) {
     enableShadows(surround, true, true);
     bh.add(surround);
 
-    // Door assembly recessed slightly inside bulkhead
+    // Door assembly recessed slightly inside bulkhead, wrapped in hinge pivot on fore bulkhead
+    const hingeX = -(dw - 0.012);
+    const doorPivot = new THREE.Group();
+    doorPivot.name = end.dir === 1 ? 'ForeVestibuleDoorPivot' : 'AftVestibuleDoorPivot';
+    doorPivot.position.set(hingeX, 0, -0.015);
+
     const door = new THREE.Group();
-    door.position.z = -0.015;
+    door.position.set(-hingeX, 0, 0);
     door.add(new THREE.Mesh(doorGeo, materials.mahogany));
     door.add(new THREE.Mesh(lowerDoorPanelGeo, materials.mahoganyPanel));
     door.add(new THREE.Mesh(bezelGeo, materials.brass));
@@ -1517,7 +1524,11 @@ function buildBulkheads(materials, layout) {
     door.add(hdl);
 
     enableShadows(door, true, true);
-    bh.add(door);
+    doorPivot.add(door);
+    bh.add(doorPivot);
+    if (end.dir === 1) {
+      foreDoorPivot = doorPivot;
+    }
 
     // Flanking upper and lower decorative wainscoting plaques on left & right of door
     for (const fx of [-0.94, 0.94]) {
@@ -1570,6 +1581,7 @@ function buildBulkheads(materials, layout) {
     group.add(bh);
   }
 
+  group.userData.foreDoorPivot = foreDoorPivot;
   return group;
 }
 
@@ -1594,7 +1606,9 @@ export function buildCoachShell(materials, layout = COACH_LAYOUT) {
   coachGroup.add(buildPilastersAndSconces(materials, layout));
   coachGroup.add(buildLongitudinalMoldingsAndRacks(materials, layout));
   coachGroup.add(buildVaultedCeiling(materials, layout));
-  coachGroup.add(buildBulkheads(materials, layout));
+  const bulkheads = buildBulkheads(materials, layout);
+  coachGroup.add(bulkheads);
+  coachGroup.userData.foreDoorPivot = bulkheads.userData.foreDoorPivot;
 
   return coachGroup;
 }

@@ -387,10 +387,35 @@
         font-size: 14px;
         line-height: 1;
       }
+
+      /* Lower-Center Walk Interaction Prompt Pill */
+      #interact-prompt {
+        left: 50%;
+        bottom: 172px;
+        z-index: 25;
+        transform: translateX(-50%);
+        padding: 8px 18px;
+        font-size: 12.5px;
+        font-weight: bold;
+        letter-spacing: 0.08em;
+        color: #fff3d4;
+        background: rgba(16, 10, 8, 0.86);
+        border: 1px solid rgba(224, 184, 112, 0.68);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65), 0 0 14px rgba(230, 180, 90, 0.22);
+        pointer-events: none;
+        white-space: nowrap;
+      }
+      #interact-prompt.hidden {
+        opacity: 0;
+        transform: translate(-50%, 6px);
+      }
     </style>
   </head>
   <body>
     <div id="app">
+      <!-- Walk Interaction Prompt (visible only in walk mode near interactable) -->
+      <div id="interact-prompt" class="brass-panel hidden">[E] Masa Lambasını Kapat</div>
+
       <!-- Top-Right Audio Toggle HUD -->
       <div id="sound-hud" class="brass-panel">
         <button id="sound-btn" type="button" title="Sesi Aç / Kapat">
@@ -431,6 +456,7 @@
           <button class="preset-btn active" data-view="follow">3. Şahıs Takip</button>
           <button class="preset-btn" data-view="cab">Makinist Kabini</button>
           <button class="preset-btn" data-view="dining">Restoran Masası</button>
+          <button class="preset-btn" data-view="walk">Vagon İçi Yürü</button>
         </div>
         <div class="preset-list secondary">
           <button class="preset-btn" data-view="1">1 · Koridor</button>
@@ -439,7 +465,7 @@
           <button class="preset-btn" data-view="4">4 · Tavan</button>
           <button class="preset-btn" data-view="5">5 · Kanyon</button>
         </div>
-        <div class="hud-hint">W/S Gaz-Fren · B Düdük · C Kamera · 1–5 Önayar · Fare Döndür/Yaklaş · H Arayüz</div>
+        <div class="hud-hint">W/S Gaz-Fren (Yürüme: WASD) · E Etkileşim · B Düdük · C Kamera · 1–5 · H Arayüz</div>
       </div>
 
       <!-- Bottom-Right Brass Driving Controls -->
