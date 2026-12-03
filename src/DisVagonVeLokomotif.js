@@ -1915,11 +1915,12 @@ function createSteamAndSmokeSystem() {
       varying float vAge;
       varying float vIsSteam;
       void main() {
-        vAlpha = aAlpha;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        float viewDist = -mvPos.z;
+        vAlpha = aAlpha * smoothstep(3.5, 11.5, viewDist);
         vAge = aAge;
         vIsSteam = aIsSteam;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = clamp((aSize * uScaleFactor) / max(1.0, -mvPos.z), 4.0, 220.0);
+        gl_PointSize = clamp((aSize * uScaleFactor) / max(1.0, viewDist), 4.0, 150.0);
         gl_Position = projectionMatrix * mvPos;
       }
     `,
@@ -1985,25 +1986,52 @@ function createSteamAndSmokeSystem() {
   points.name = 'TrainSmokeAndSteam';
   points.frustumCulled = false;
 
-  const resetPuff = (p) => {
+  const resetPuff = (p, locoPose = null) => {
     p.age = 0;
+    let lx = 0;
+    let ly = 3.12;
+    let lz = -3.0;
     if (p.kind === 'whistle') {
-      p.pos.set(0.24 + (Math.random() - 0.5) * 0.08, 2.66, -20.2 + (Math.random() - 0.5) * 0.08);
+      lx = 0.24 + (Math.random() - 0.5) * 0.08;
+      ly = 2.66;
+      lz = 1.2 + (Math.random() - 0.5) * 0.08;
     } else if (p.kind === 'cylinder') {
-      p.pos.set(p.side * 1.32, -0.34, -24.1 + (Math.random() - 0.5) * 0.3);
+      lx = p.side * 1.32;
+      ly = -0.34;
+      lz = -2.7 + (Math.random() - 0.5) * 0.3;
     } else {
-      p.pos.set((Math.random() - 0.5) * 0.14, 3.12, -24.4 + (Math.random() - 0.5) * 0.14);
+      lx = (Math.random() - 0.5) * 0.14;
+      ly = 3.12;
+      lz = -3.0 + (Math.random() - 0.5) * 0.14;
     }
+    const px = locoPose ? locoPose.x : 0;
+    const pz = locoPose ? locoPose.z : -21.4;
+    const yaw = locoPose ? locoPose.yaw : 0;
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    p.pos.set(px + cxTransform(lx, lz, cy, sy), ly, pz + czTransform(lx, lz, cy, sy));
   };
+  function cxTransform(lx, lz, cy, sy) {
+    return lx * cy + lz * sy;
+  }
+  function czTransform(lx, lz, cy, sy) {
+    return -lx * sy + lz * cy;
+  }
   puffs.forEach((p) => {
     if (p.kind !== 'whistle') resetPuff(p);
   });
 
   return {
     points,
-    update(dt, elapsed, trainSpeed, whistleActive = false, regulator = 0.35) {
+    update(dt, elapsed, trainSpeed, whistleActive = false, regulator = 0.35, locoPose = null) {
       mat.uniforms.uTime.value = elapsed;
       const throttleBoost = Math.max(0.45, 0.75 + regulator * 0.55);
+      const yaw = locoPose ? locoPose.yaw : 0;
+      const trailX = Math.sin(yaw);
+      const trailZ = Math.cos(yaw);
+      const latX = Math.cos(yaw);
+      const latZ = -Math.sin(yaw);
+
       for (let i = 0; i < totalCount; i++) {
         const p = puffs[i];
         if (p.kind === 'whistle') {
@@ -2011,7 +2039,7 @@ function createSteamAndSmokeSystem() {
             if (whistleActive) {
               // Stagger respawn slightly for continuous dense pressurized stream
               if (Math.random() < 0.65) {
-                resetPuff(p);
+                resetPuff(p, locoPose);
               } else {
                 alphas[i] = 0;
                 sizes[i] = 0;
@@ -2025,9 +2053,11 @@ function createSteamAndSmokeSystem() {
           }
           p.age += dt;
           const t = Math.min(1, p.age / p.maxAge);
-          p.pos.x += (p.vx + Math.sin(elapsed * 5.0 + i) * 0.15) * dt;
+          const latVel = p.vx + Math.sin(elapsed * 5.0 + i) * 0.15;
+          const backVel = p.vz + trainSpeed * 0.75;
+          p.pos.x += (latX * latVel + trailX * backVel) * dt;
           p.pos.y += (p.vy * (1 - t * 0.55)) * dt;
-          p.pos.z += (p.vz + trainSpeed * 0.75) * dt;
+          p.pos.z += (latZ * latVel + trailZ * backVel) * dt;
 
           positions[i * 3] = p.pos.x;
           positions[i * 3 + 1] = p.pos.y;
@@ -2040,13 +2070,15 @@ function createSteamAndSmokeSystem() {
 
         p.age += dt;
         if (p.age >= p.maxAge) {
-          resetPuff(p);
+          resetPuff(p, locoPose);
         }
         const t = p.age / p.maxAge;
-        // Drift upward & trail behind (+Z in trainGroup local coordinates)
-        p.pos.x += (p.vx * (1 - t * 0.4) + Math.sin(elapsed * 1.4 + i) * 0.22) * dt;
+        // Drift upward & trail behind along locomotive's curved heading
+        const latVel = p.vx * (1 - t * 0.4) + Math.sin(elapsed * 1.4 + i) * 0.22;
+        const backVel = p.vz + trainSpeed * 0.65;
+        p.pos.x += (latX * latVel + trailX * backVel) * dt;
         p.pos.y += (p.vy * (1 - t * 0.65)) * dt;
-        p.pos.z += (p.vz + trainSpeed * 0.65) * dt;
+        p.pos.z += (latZ * latVel + trailZ * backVel) * dt;
 
         positions[i * 3] = p.pos.x;
         positions[i * 3 + 1] = p.pos.y;
@@ -2179,35 +2211,73 @@ export function buildExteriorTrainConsist(baseMaterials) {
   const createBogie = createPassengerBogieBuilder(extMats);
   const rotatingWheels = [];
 
-  // 1. Hero Dining Car Exterior Cladding (Z in [-6.5, +6.5], strictly outside interior walls)
-  group.add(buildDiningCarExteriorCladding(extMats, createBogie, rotatingWheels));
+  // 1. Hero Dining Car Exterior Cladding (centered at Z = 0; caller parents into diningCarGroup)
+  const diningExterior = buildDiningCarExteriorCladding(extMats, createBogie, rotatingWheels);
 
-  // 2. Coal Tender (Z in [-14.3, -7.3])
+  // 2. Coal Tender (arcOffset = -10.8m)
   const tender = buildCoalTender(extMats, createBogie, rotatingWheels);
   tender.position.z = -10.8;
   group.add(tender);
 
-  // 3. Classic Heavy 4-6-2 Steam Locomotive (Z in [-27.8, -15.0])
+  // 3. Classic Heavy 4-6-2 Steam Locomotive centered around locoPivot at -21.4m
   const { loco, updateRods, updateRegulator } = buildSteamLocomotive(extMats, rotatingWheels);
-  group.add(loco);
+  const locoPivot = new THREE.Group();
+  locoPivot.name = 'LocomotivePivot';
+  locoPivot.position.set(0, 0, -21.4);
+  loco.position.z = 21.4; // Shift internal -21.4 center cleanly to locoPivot origin
+  locoPivot.add(loco);
+  group.add(locoPivot);
 
-  // 4. Three Luxury Trailing Passenger Coaches (Z = +13.8, +27.6, +41.4)
-  for (const cz of [13.8, 27.6, 41.4]) {
+  // 4. Three Luxury Trailing Passenger Coaches (arcOffset = +13.8, +27.6, +41.4)
+  const coachOffsets = [13.8, 27.6, 41.4];
+  const trailingCoaches = coachOffsets.map((cz) => {
     const coach = buildTrailingPassengerCoach(extMats, createBogie, rotatingWheels);
     coach.position.z = cz;
     group.add(coach);
-  }
+    return coach;
+  });
 
   // 5. Dynamic Steam & Smoke Particle System
   const smokeSystem = createSteamAndSmokeSystem();
   group.add(smokeSystem.points);
 
-  // 6. Coach-Gap Volumetric Sunbeam Shafts
-  group.add(createCoachGapSunbeams([-14.65, -6.9, 6.9, 20.7, 34.5]));
+  // 6. Coach-Gap Volumetric Sunbeam Shafts attached per coupling gap
+  const gapOffsets = [-14.65, -6.9, 6.9, 20.7, 34.5];
+  const gapSunbeamGroups = gapOffsets.map((gz) => {
+    const g = createCoachGapSunbeams([0]);
+    g.position.set(0, 0, gz);
+    group.add(g);
+    return { offset: gz, group: g };
+  });
 
   return {
     group,
-    update(dt, elapsed, travelZ, trainSpeed, showExteriorFX = true, whistleActive = false, regulator = 0.35) {
+    diningExterior,
+    locoGroup: locoPivot,
+    tender,
+    trailingCoaches,
+    update(dt, elapsed, travelZ, trainSpeed, showExteriorFX = true, whistleActive = false, regulator = 0.35, curveApi = null) {
+      // Articulate tender, locomotive, and trailing coaches along curved track arc lengths
+      if (curveApi && typeof curveApi.sampleTrackArcPoint === 'function') {
+        const heroTrackZ = travelZ;
+        const heroPt = curveApi.sampleTrackArcPoint(heroTrackZ, 0);
+
+        const placeUnit = (unit, arcOffset) => {
+          const pt = curveApi.sampleTrackArcPoint(heroTrackZ, arcOffset);
+          unit.position.set(pt.x - heroPt.x, 0, pt.trackZ - heroPt.trackZ);
+          unit.rotation.y = pt.yaw;
+        };
+
+        placeUnit(tender, -10.8);
+        placeUnit(locoPivot, -21.4);
+        for (let i = 0; i < trailingCoaches.length; i++) {
+          placeUnit(trailingCoaches[i], coachOffsets[i]);
+        }
+        for (const item of gapSunbeamGroups) {
+          placeUnit(item.group, item.offset);
+        }
+      }
+
       // Rotate all bogie, pony, trailing, and driving wheels mechanically in sync with travelZ
       for (const item of rotatingWheels) {
         item.mesh.rotation.x = travelZ / item.radius;
@@ -2215,7 +2285,11 @@ export function buildExteriorTrainConsist(baseMaterials) {
       updateRods(travelZ);
       updateRegulator(regulator);
       smokeSystem.points.visible = showExteriorFX;
-      smokeSystem.update(dt, elapsed, trainSpeed, whistleActive, regulator);
+      smokeSystem.update(dt, elapsed, trainSpeed, whistleActive, regulator, {
+        x: locoPivot.position.x,
+        z: locoPivot.position.z,
+        yaw: locoPivot.rotation.y
+      });
     }
   };
 }

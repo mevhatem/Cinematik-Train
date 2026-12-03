@@ -387,9 +387,12 @@ export function createStratifiedRockMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
       uSunDir: { value: WORLD_CONFIG.sunDirection.clone() },
+      uSunColor: { value: new THREE.Vector3(1.65, 0.86, 0.34) },
       uFogColor: { value: new THREE.Color(WORLD_CONFIG.fogColorHex) },
       uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity },
       uRiverY: { value: WORLD_CONFIG.riverY },
+      uTwilight: { value: 0.0 },
+      uWorldXOffset: { value: 0.0 },
       uWorldZOffset: { value: 0.0 }
     },
     vertexShader: /* glsl */ `
@@ -399,11 +402,12 @@ export function createStratifiedRockMaterial() {
       varying vec3 vWorldNormal;
       varying vec3 vBiome;
       varying float vFogDepth;
+      uniform float uWorldXOffset;
       uniform float uWorldZOffset;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorldPos = wp.xyz;
-        vTrackPos = vec3(wp.x, wp.y, wp.z - uWorldZOffset);
+        vTrackPos = vec3(wp.x + uWorldXOffset, wp.y, wp.z - uWorldZOffset);
         vWorldNormal = normalize(mat3(modelMatrix) * normal);
         vBiome = aBiome;
         vec4 mvPos = viewMatrix * wp;
@@ -413,9 +417,11 @@ export function createStratifiedRockMaterial() {
     `,
     fragmentShader: /* glsl */ `
       uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
       uniform vec3 uFogColor;
       uniform float uFogDensity;
       uniform float uRiverY;
+      uniform float uTwilight;
 
       varying vec3 vWorldPos;
       varying vec3 vTrackPos;
@@ -523,13 +529,18 @@ export function createStratifiedRockMaterial() {
         float canyonBounce = max(dot(N, vec3(0.65, 0.35, 0.65)), 0.0);
         float rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * max(dot(L, -V) * 0.5 + 0.5, 0.0);
 
-        vec3 sunColor = vec3(1.65, 0.86, 0.34);
-        vec3 skyAmbient = mix(vec3(0.11, 0.048, 0.028), vec3(0.14, 0.095, 0.19), N.y * 0.5 + 0.5);
+        vec3 sunColor = uSunColor;
+        vec3 baseShadow = mix(vec3(0.14, 0.085, 0.16), vec3(0.12, 0.14, 0.28), uTwilight);
+        vec3 baseSkyTop = mix(vec3(0.18, 0.135, 0.25), vec3(0.20, 0.24, 0.44), uTwilight);
+        vec3 skyAmbient = mix(baseShadow, baseSkyTop, N.y * 0.5 + 0.5);
         float greenFactor = clamp(bw.y + bw.z * 0.85, 0.0, 1.0);
-        skyAmbient = mix(skyAmbient, vec3(0.06, 0.22, 0.07), greenFactor * 0.55);
+        vec3 grassAmb = mix(vec3(0.06, 0.24, 0.08), vec3(0.08, 0.22, 0.20), uTwilight);
+        skyAmbient = mix(skyAmbient, grassAmb, greenFactor * 0.55);
 
-        vec3 lit = rockCol * (skyAmbient * 0.82 + vec3(0.22, 0.095, 0.045) * canyonBounce * 0.55 + sunColor * NdotL * 1.25);
-        lit += vec3(0.95, 0.46, 0.15) * rim * 0.24;
+        vec3 bounceTint = mix(vec3(0.22, 0.095, 0.045), vec3(0.10, 0.12, 0.24), uTwilight);
+        vec3 lit = rockCol * (skyAmbient * 0.85 + bounceTint * canyonBounce * 0.55 + sunColor * NdotL * 1.25);
+        vec3 rimTint = mix(vec3(0.95, 0.46, 0.15), vec3(0.45, 0.58, 0.95), uTwilight);
+        lit += rimTint * rim * 0.24;
 
         float valleyMist = (1.0 - smoothstep(uRiverY - 1.0, uRiverY + 14.0, vTrackPos.y)) * 0.42;
         lit = mix(lit, uFogColor * 0.92, valleyMist);
@@ -578,6 +589,11 @@ export function createRiverWaterMaterial() {
       uSunDir: { value: WORLD_CONFIG.sunDirection.clone() },
       uFogColor: { value: new THREE.Color(WORLD_CONFIG.fogColorHex) },
       uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity },
+      uSkyHorizon: { value: new THREE.Color(0.98, 0.60, 0.34) },
+      uSkyRose: { value: new THREE.Color(0.66, 0.32, 0.38) },
+      uSkyZenith: { value: new THREE.Color(0.12, 0.14, 0.32) },
+      uTwilight: { value: 0.0 },
+      uWorldXOffset: { value: 0.0 },
       uWorldZOffset: { value: 0.0 }
     },
     vertexShader: /* glsl */ `
@@ -585,12 +601,13 @@ export function createRiverWaterMaterial() {
       varying vec3 vTrackPos;
       varying vec2 vUv;
       varying float vFogDepth;
+      uniform float uWorldXOffset;
       uniform float uWorldZOffset;
       void main() {
         vUv = uv;
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorldPos = wp.xyz;
-        vTrackPos = vec3(wp.x, wp.y, wp.z - uWorldZOffset);
+        vTrackPos = vec3(wp.x + uWorldXOffset, wp.y, wp.z - uWorldZOffset);
         vec4 mvPos = viewMatrix * wp;
         vFogDepth = -mvPos.z;
         gl_Position = projectionMatrix * mvPos;
@@ -601,6 +618,10 @@ export function createRiverWaterMaterial() {
       uniform vec3 uSunDir;
       uniform vec3 uFogColor;
       uniform float uFogDensity;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uSkyRose;
+      uniform vec3 uSkyZenith;
+      uniform float uTwilight;
 
       varying vec3 vWorldPos;
       varying vec3 vTrackPos;
@@ -641,16 +662,28 @@ export function createRiverWaterMaterial() {
         vec3 R = reflect(-V, N);
 
         float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0);
-        fresnel = clamp(0.12 + 0.88 * fresnel, 0.0, 1.0);
+        fresnel = clamp(0.14 + 0.86 * fresnel, 0.0, 1.0);
 
-        vec3 deepWater = vec3(0.025, 0.042, 0.052);
-        vec3 skyReflect = mix(vec3(0.88, 0.40, 0.14), vec3(0.18, 0.08, 0.16), clamp(R.y * 2.2, 0.0, 1.0));
+        // Calm deep teal-indigo water depths + pastel sunset/twilight/dawn sky reflection
+        vec3 deepWater = mix(vec3(0.020, 0.068, 0.115), vec3(0.014, 0.030, 0.078), uTwilight);
+        vec3 skyReflect = mix(uSkyHorizon, uSkyRose, smoothstep(0.02, 0.32, R.y));
+        skyReflect = mix(skyReflect, uSkyZenith, smoothstep(0.28, 0.82, R.y));
         vec3 col = mix(deepWater, skyReflect, fresnel);
 
         float spec = pow(max(dot(R, L), 0.0), 110.0);
         float specBroad = pow(max(dot(R, L), 0.0), 18.0);
-        col += vec3(1.8, 1.05, 0.45) * spec * 2.4;
-        col += vec3(0.95, 0.45, 0.16) * specBroad * 0.35;
+        vec3 glintCol = mix(vec3(1.85, 1.15, 0.56), vec3(0.85, 1.05, 1.65), uTwilight);
+        col += glintCol * spec * 2.1;
+        col += uSkyHorizon * specBroad * 0.32;
+
+        // Soft white-gold shoreline foam ripples along shallow bank edges (vUv.x in [0..2])
+        float bankEdge = 1.0 - abs(vUv.x - 1.0);
+        float shoreRipple = 0.5 + 0.5 * sin(wp.y * 0.55 + uTime * 1.45 + hC * 4.5);
+        float foamMask = (1.0 - smoothstep(0.01, 0.22, bankEdge)) * smoothstep(0.28, 0.78, shoreRipple);
+        float shallowWater = 1.0 - smoothstep(0.0, 0.34, bankEdge);
+        col = mix(col, vec3(0.06, 0.16, 0.20), shallowWater * 0.28);
+        vec3 foamCol = mix(vec3(1.02, 0.90, 0.78), vec3(0.68, 0.76, 0.96), uTwilight);
+        col = mix(col, foamCol, foamMask * 0.62);
 
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
         col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));

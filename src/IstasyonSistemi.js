@@ -706,6 +706,7 @@ export function createStationSystem({ onHudUpdate, onBoardingComplete } = {}) {
   let boardingTimer = 0;
   let celebrationTimer = 0;
   let lastBoardedMsg = '';
+  let scheduleProvider = null;
   let lastNextStationInfo = {
     hasTarget: false,
     stationName: 'KANYON HATTI',
@@ -715,6 +716,10 @@ export function createStationSystem({ onHudUpdate, onBoardingComplete } = {}) {
     displayDistM: Infinity,
     atPlatform: false
   };
+
+  function setScheduleProvider(fn) {
+    scheduleProvider = typeof fn === 'function' ? fn : null;
+  }
 
   function registerStation(chunkIndex, stationData) {
     stations.set(chunkIndex, {
@@ -754,8 +759,15 @@ export function createStationSystem({ onHudUpdate, onBoardingComplete } = {}) {
     let statusText = 'KANYON SEYİR HALİNDE';
     let statusMode = 'cruise';
     let eyebrowLabel = 'SONRAKİ İSTASYON';
-    const stationTitle = targetStation ? targetStation.stationName : 'KANYON HATTI';
-    const displayDistM = targetStation ? Math.max(0, Math.round((trainTrackZ - targetStation.stationTrackZ) * 3.0)) : 0;
+    const scheduled = !targetStation ? scheduleProvider?.(trainTrackZ) : null;
+    const stationTitle = targetStation
+      ? targetStation.stationName
+      : scheduled
+        ? scheduled.stationName
+        : 'KANYON HATTI';
+    const nextTrackZ = targetStation ? targetStation.stationTrackZ : scheduled ? scheduled.stationTrackZ : trainTrackZ;
+    const displayDistM =
+      targetStation || scheduled ? Math.max(0, Math.round((trainTrackZ - nextTrackZ) * 3.0)) : 0;
 
     if (targetStation) {
       const deltaZ = trainTrackZ - targetStation.stationTrackZ;
@@ -823,17 +835,24 @@ export function createStationSystem({ onHudUpdate, onBoardingComplete } = {}) {
           statusMode = 'cruise';
         }
       }
+    } else if (scheduled) {
+      statusText = `${stationTitle} · ${(displayDistM / 1000).toFixed(2)} km`;
+      statusMode = 'cruise';
     }
 
-    const deltaZMeters = targetStation ? trainTrackZ - targetStation.stationTrackZ : Infinity;
+    const deltaZMeters = targetStation
+      ? trainTrackZ - targetStation.stationTrackZ
+      : scheduled
+        ? trainTrackZ - scheduled.stationTrackZ
+        : Infinity;
     const atPlatformNow = targetStation ? Math.abs(deltaZMeters) <= 26.0 : false;
     lastNextStationInfo = {
-      hasTarget: Boolean(targetStation),
+      hasTarget: Boolean(targetStation || scheduled),
       stationName: stationTitle,
-      state: targetStation ? targetStation.state : 'none',
+      state: targetStation ? targetStation.state : scheduled ? 'upcoming' : 'none',
       statusMode,
       deltaZMeters,
-      displayDistM: targetStation ? displayDistM : Infinity,
+      displayDistM: targetStation || scheduled ? displayDistM : Infinity,
       atPlatform: atPlatformNow
     };
 
@@ -850,6 +869,7 @@ export function createStationSystem({ onHudUpdate, onBoardingComplete } = {}) {
   }
 
   return {
+    setScheduleProvider,
     registerStation,
     unregisterStation,
     update,

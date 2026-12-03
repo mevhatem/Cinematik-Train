@@ -5,7 +5,7 @@ import { COACH_LAYOUT, buildCoachShell } from './VagonGovde.js';
 import { buildSeatsAndTables } from './KoltukVeMasa.js';
 import { buildCurtainsAndAccessories } from './PerdeVeAksesuar.js';
 import { createExteriorAtmosphere, setAtmosphereMode } from './DisAtmosfer.js';
-import { createEndlessWorld } from './SonsuzYol.js';
+import { createEndlessWorld, getTrackYaw, sampleTrackArcPoint } from './SonsuzYol.js';
 import { buildExteriorTrainConsist } from './DisVagonVeLokomotif.js';
 import { createTrainController } from './TrenKontrol.js';
 import { createGameCameraSystem } from './OyunKamera.js';
@@ -70,12 +70,16 @@ function init() {
   trainGroup.name = 'OrientExpressTrain';
   trainGroup.position.set(0, 0, 0);
 
-  trainGroup.add(buildCoachShell(materials, COACH_LAYOUT));
-  trainGroup.add(buildSeatsAndTables(materials, COACH_LAYOUT));
-  trainGroup.add(buildCurtainsAndAccessories(materials, COACH_LAYOUT));
-  trainGroup.add(lightGroup);
+  const diningCarGroup = new THREE.Group();
+  diningCarGroup.name = 'HeroDiningCar';
+  diningCarGroup.add(buildCoachShell(materials, COACH_LAYOUT));
+  diningCarGroup.add(buildSeatsAndTables(materials, COACH_LAYOUT));
+  diningCarGroup.add(buildCurtainsAndAccessories(materials, COACH_LAYOUT));
+  diningCarGroup.add(lightGroup);
 
   const exteriorTrain = buildExteriorTrainConsist(materials);
+  diningCarGroup.add(exteriorTrain.diningExterior);
+  trainGroup.add(diningCarGroup);
   trainGroup.add(exteriorTrain.group);
   scene.add(trainGroup);
 
@@ -133,11 +137,32 @@ function init() {
     distanceMeters += activeSpeed * dt;
     const travelZ = -distanceMeters;
 
-    endlessWorld.update(elapsed, distanceMeters, scene.fog ? scene.fog.density : 0.0046);
+    const activeSpecBefore = gameCamera.getActiveSpec();
+    atmosphere.update(elapsed, activeSpecBefore.mode === 'exterior');
+    endlessWorld.update(
+      elapsed,
+      distanceMeters,
+      scene.fog ? scene.fog.density : 0.0035,
+      atmosphere.getDayState()
+    );
     stationSystem.update(dt, distanceMeters, trainController.getSpeedKmh());
 
-    // 3. Camera, spatial audio muffling, exterior train & atmosphere
-    gameCamera.update(dt);
+    // 3. Articulate train consist along curved track, camera, audio & atmosphere
+    diningCarGroup.rotation.y = getTrackYaw(travelZ);
+    exteriorTrain.update(
+      dt,
+      elapsed,
+      travelZ,
+      activeSpeed,
+      activeSpecBefore.showExteriorFX,
+      trainController.isWhistleActive(),
+      trainController.getRegulator(),
+      { sampleTrackArcPoint }
+    );
+    gameCamera.update(dt, {
+      diningCarGroup,
+      locoGroup: exteriorTrain.locoGroup
+    });
     const activeSpec = gameCamera.getActiveSpec();
     const isInterior = activeSpec.mode === 'interior' || activeSpec.id === 'cab';
     soundSystem.update(dt, {
@@ -145,17 +170,6 @@ function init() {
       regulator: trainController.getRegulator(),
       isInterior
     });
-
-    exteriorTrain.update(
-      dt,
-      elapsed,
-      travelZ,
-      activeSpeed,
-      activeSpec.showExteriorFX,
-      trainController.isWhistleActive(),
-      trainController.getRegulator()
-    );
-    atmosphere.update(elapsed, activeSpec.mode === 'exterior');
 
     perfTelemetry.beginFrame();
     composer.render();

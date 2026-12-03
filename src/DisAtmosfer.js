@@ -1,7 +1,8 @@
 import * as THREE from 'three';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /**
- * Shared Phase 2 exterior coordinate & atmosphere contract.
+ * Shared exterior coordinate & atmosphere contract (starts at phase 0 = Golden Sunset).
  */
 export const WORLD_CONFIG = {
   railTopY: -1.18,
@@ -10,23 +11,129 @@ export const WORLD_CONFIG = {
   viaductLength: 260,
   viaductHalfLen: 130,
   sunDirection: new THREE.Vector3(-0.88, 0.14, -0.45).normalize(),
-  fogColorHex: 0xc97b42,
-  exteriorFogDensity: 0.0046,
-  interiorFogDensity: 0.00038
+  fogColorHex: 0xd69268,
+  exteriorFogDensity: 0.0035,
+  interiorFogDensity: 0.00038,
+  dayCycleSeconds: 360.0
 };
 
-/**
- * Switches scene FogExp2 density cleanly between dramatic exterior canyon mist
- * and crisp interior dining car visibility.
- */
-export function setAtmosphereMode(scene, mode = 'exterior') {
-  if (!scene.fog) return;
-  scene.fog.density =
-    mode === 'interior' ? WORLD_CONFIG.interiorFogDensity : WORLD_CONFIG.exteriorFogDensity;
+// 4 seamless cyclic keyframes for the 360s journey:
+// 0.00 Golden Sunset -> 0.25 Starry Indigo Twilight -> 0.50 Misty Peach Dawn -> 0.75 Warm Afternoon -> 1.00 Golden Sunset
+const DAY_KEYFRAMES = [
+  {
+    phase: 0.0,
+    zenith: new THREE.Color(0.075, 0.085, 0.24),
+    mid: new THREE.Color(0.68, 0.31, 0.36),
+    horizon: new THREE.Color(1.0, 0.62, 0.3),
+    valley: new THREE.Color(0.56, 0.28, 0.18),
+    fogColor: new THREE.Color(0xd69268),
+    fogDensity: 0.0035,
+    sunDir: new THREE.Vector3(-0.88, 0.14, -0.45).normalize(),
+    sunColor: new THREE.Color(0xffb563),
+    sunIntensity: 3.0,
+    sunShaderColor: new THREE.Vector3(1.65, 0.86, 0.34),
+    hemiSky: new THREE.Color(0x88649e),
+    hemiGround: new THREE.Color(0x8a4526),
+    hemiIntensity: 0.58,
+    bounceColor: new THREE.Color(0xd9864e),
+    bounceIntensity: 0.52,
+    cloudLit: new THREE.Color(1.22, 0.88, 0.66),
+    cloudMid: new THREE.Color(0.86, 0.54, 0.46),
+    cloudShadow: new THREE.Color(0.42, 0.27, 0.38),
+    twilightFactor: 0.0,
+    starVisibility: 0.0,
+    godRayAlpha: 1.0
+  },
+  {
+    phase: 0.25,
+    zenith: new THREE.Color(0.024, 0.032, 0.135),
+    mid: new THREE.Color(0.145, 0.155, 0.38),
+    horizon: new THREE.Color(0.30, 0.25, 0.48),
+    valley: new THREE.Color(0.12, 0.12, 0.24),
+    fogColor: new THREE.Color(0x3a345c),
+    fogDensity: 0.0031,
+    sunDir: new THREE.Vector3(-0.62, 0.34, -0.55).normalize(),
+    sunColor: new THREE.Color(0x8fa8ff),
+    sunIntensity: 1.55,
+    sunShaderColor: new THREE.Vector3(0.74, 0.86, 1.38),
+    hemiSky: new THREE.Color(0x5264a8),
+    hemiGround: new THREE.Color(0x2a2444),
+    hemiIntensity: 0.72,
+    bounceColor: new THREE.Color(0x4c5892),
+    bounceIntensity: 0.35,
+    cloudLit: new THREE.Color(0.56, 0.54, 0.82),
+    cloudMid: new THREE.Color(0.32, 0.30, 0.54),
+    cloudShadow: new THREE.Color(0.16, 0.16, 0.32),
+    twilightFactor: 1.0,
+    starVisibility: 1.0,
+    godRayAlpha: 0.18
+  },
+  {
+    phase: 0.5,
+    zenith: new THREE.Color(0.16, 0.22, 0.44),
+    mid: new THREE.Color(0.80, 0.48, 0.50),
+    horizon: new THREE.Color(1.02, 0.74, 0.54),
+    valley: new THREE.Color(0.68, 0.46, 0.38),
+    fogColor: new THREE.Color(0xe2a888),
+    fogDensity: 0.0039,
+    sunDir: new THREE.Vector3(0.78, 0.18, -0.52).normalize(),
+    sunColor: new THREE.Color(0xffcca0),
+    sunIntensity: 2.65,
+    sunShaderColor: new THREE.Vector3(1.52, 0.98, 0.58),
+    hemiSky: new THREE.Color(0xa088c2),
+    hemiGround: new THREE.Color(0x7c5848),
+    hemiIntensity: 0.68,
+    bounceColor: new THREE.Color(0xe09c74),
+    bounceIntensity: 0.48,
+    cloudLit: new THREE.Color(1.18, 0.94, 0.82),
+    cloudMid: new THREE.Color(0.88, 0.62, 0.58),
+    cloudShadow: new THREE.Color(0.46, 0.34, 0.48),
+    twilightFactor: 0.18,
+    starVisibility: 0.0,
+    godRayAlpha: 0.85
+  },
+  {
+    phase: 0.75,
+    zenith: new THREE.Color(0.12, 0.26, 0.58),
+    mid: new THREE.Color(0.48, 0.54, 0.74),
+    horizon: new THREE.Color(0.96, 0.80, 0.56),
+    valley: new THREE.Color(0.64, 0.52, 0.38),
+    fogColor: new THREE.Color(0xd9b890),
+    fogDensity: 0.0029,
+    sunDir: new THREE.Vector3(-0.55, 0.44, -0.45).normalize(),
+    sunColor: new THREE.Color(0xffe0a8),
+    sunIntensity: 3.1,
+    sunShaderColor: new THREE.Vector3(1.62, 1.18, 0.68),
+    hemiSky: new THREE.Color(0x9ab8e8),
+    hemiGround: new THREE.Color(0x806a48),
+    hemiIntensity: 0.72,
+    bounceColor: new THREE.Color(0xd8a872),
+    bounceIntensity: 0.5,
+    cloudLit: new THREE.Color(1.24, 1.14, 0.98),
+    cloudMid: new THREE.Color(0.92, 0.82, 0.78),
+    cloudShadow: new THREE.Color(0.48, 0.46, 0.62),
+    twilightFactor: 0.0,
+    starVisibility: 0.0,
+    godRayAlpha: 0.72
+  }
+];
+
+function smoothBlend(t) {
+  return t * t * (3 - 2 * t);
 }
 
 /**
- * Custom GLSL Golden Hour Sunset Sky Dome (indigo zenith -> crimson mid-sky -> blazing amber horizon + solar corona).
+ * Switches scene FogExp2 density cleanly between dynamic exterior haze and crisp interior dining visibility.
+ */
+export function setAtmosphereMode(scene, mode = 'exterior') {
+  scene.userData.atmosphereMode = mode;
+  if (!scene.fog) return;
+  const extDensity = scene.userData.currentExteriorFogDensity ?? WORLD_CONFIG.exteriorFogDensity;
+  scene.fog.density = mode === 'interior' ? WORLD_CONFIG.interiorFogDensity : extDensity;
+}
+
+/**
+ * Custom GLSL Sunset/Twilight/Dawn Sky Dome with twinkling twilight stars & solar corona.
  */
 function createGoldenSunsetSky(sunDir) {
   const skyGeo = new THREE.SphereGeometry(650, 64, 40);
@@ -37,7 +144,13 @@ function createGoldenSunsetSky(sunDir) {
     fog: false,
     uniforms: {
       uSunDir: { value: sunDir.clone() },
-      uTime: { value: 0 }
+      uTime: { value: 0 },
+      uZenithCol: { value: DAY_KEYFRAMES[0].zenith.clone() },
+      uMidCol: { value: DAY_KEYFRAMES[0].mid.clone() },
+      uHorizonCol: { value: DAY_KEYFRAMES[0].horizon.clone() },
+      uValleyCol: { value: DAY_KEYFRAMES[0].valley.clone() },
+      uStarVisibility: { value: 0.0 },
+      uTwilight: { value: 0.0 }
     },
     vertexShader: /* glsl */ `
       varying vec3 vWorldPos;
@@ -50,6 +163,12 @@ function createGoldenSunsetSky(sunDir) {
     fragmentShader: /* glsl */ `
       uniform vec3 uSunDir;
       uniform float uTime;
+      uniform vec3 uZenithCol;
+      uniform vec3 uMidCol;
+      uniform vec3 uHorizonCol;
+      uniform vec3 uValleyCol;
+      uniform float uStarVisibility;
+      uniform float uTwilight;
       varying vec3 vWorldPos;
 
       float hash(vec2 p) {
@@ -80,34 +199,48 @@ function createGoldenSunsetSky(sunDir) {
         vec3 dir = normalize(vWorldPos - cameraPosition);
         float h = clamp(dir.y, -0.35, 1.0);
 
-        vec3 zenithCol = vec3(0.025, 0.022, 0.11);    // deep dusk indigo-violet
-        vec3 midSkyCol = vec3(0.34, 0.078, 0.125);    // warm crimson-plum
-        vec3 horizonCol = vec3(0.98, 0.44, 0.13);     // blazing amber-gold horizon
-        vec3 valleyCol = vec3(0.36, 0.15, 0.068);     // warm canyon lower mist
-
-        vec3 col = mix(horizonCol, midSkyCol, smoothstep(0.02, 0.28, h));
-        col = mix(col, zenithCol, smoothstep(0.24, 0.78, h));
-        if (h < 0.02) {
-          col = mix(horizonCol, valleyCol, smoothstep(0.02, -0.22, h));
+        vec3 col = mix(uHorizonCol, uMidCol, smoothstep(0.01, 0.27, h));
+        col = mix(col, uZenithCol, smoothstep(0.23, 0.76, h));
+        if (h < 0.01) {
+          col = mix(uHorizonCol, uValleyCol, smoothstep(0.01, -0.22, h));
         }
 
-        // Solar Mie corona & glowing sunset disc aligned with uSunDir
+        // Solar Mie corona & glowing disc (softens gracefully into gentle lunar halo at twilight)
         float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+        float dayWarmth = 1.0 - uTwilight * 0.78;
         float horizonGlow = pow(sunDot, 3.0) * (1.0 - smoothstep(0.0, 0.55, abs(h - 0.08)));
-        col += vec3(1.15, 0.50, 0.14) * horizonGlow * 0.8;
+        col += vec3(1.10, 0.62, 0.26) * horizonGlow * 0.72 * dayWarmth;
 
         float corona = pow(sunDot, 14.0) * 0.85 + pow(sunDot, 72.0) * 1.45;
-        col += vec3(1.45, 0.84, 0.38) * corona;
+        vec3 coronaTint = mix(vec3(1.45, 0.90, 0.48), vec3(0.55, 0.65, 1.05), uTwilight);
+        col += coronaTint * corona * mix(1.0, 0.42, uTwilight);
 
         float disc = smoothstep(0.9986, 0.9996, sunDot);
-        col += vec3(3.2, 2.2, 1.2) * disc;
+        vec3 discTint = mix(vec3(3.2, 2.3, 1.35), vec3(1.5, 1.65, 2.2), uTwilight);
+        col += discTint * disc;
+
+        // Soft twinkling twilight stars in upper sky dome
+        if (uStarVisibility > 0.01 && dir.y > 0.04) {
+          vec2 starUv = vec2(atan(dir.z, dir.x) * 28.0, asin(clamp(dir.y, 0.0, 1.0)) * 46.0);
+          vec2 cell = floor(starUv);
+          vec2 local = fract(starUv) - 0.5;
+          float rnd = hash(cell);
+          if (rnd > 0.88) {
+            vec2 off = vec2(hash(cell + 13.7) - 0.5, hash(cell + 29.3) - 0.5) * 0.52;
+            float dist = length(local - off);
+            float twinkle = 0.62 + 0.38 * sin(uTime * (2.2 + rnd * 3.5) + rnd * 40.0);
+            float starCore = smoothstep(0.11, 0.015, dist) * twinkle * smoothstep(0.04, 0.32, dir.y);
+            vec3 starCol = mix(vec3(0.85, 0.92, 1.0), vec3(1.0, 0.92, 0.78), fract(rnd * 17.3));
+            col += starCol * starCore * uStarVisibility * 1.45;
+          }
+        }
 
         if (dir.y > 0.01) {
           vec2 cloudUv = dir.xz / (dir.y + 0.22) * 1.4 + vec2(uTime * 0.0025, 0.0);
           float c = fbm(cloudUv * vec2(1.4, 2.8));
-          float cloudMask = smoothstep(0.48, 0.78, c) * smoothstep(0.01, 0.14, dir.y) * (1.0 - smoothstep(0.35, 0.8, dir.y));
-          vec3 cloudLit = mix(vec3(0.45, 0.16, 0.15), vec3(1.38, 0.76, 0.35), pow(sunDot, 2.2));
-          col = mix(col, cloudLit, cloudMask * 0.52);
+          float cloudMask = smoothstep(0.50, 0.80, c) * smoothstep(0.02, 0.16, dir.y) * (1.0 - smoothstep(0.35, 0.8, dir.y));
+          vec3 cloudLit = mix(uMidCol * 0.95, uHorizonCol * 1.18, pow(sunDot, 2.0));
+          col = mix(col, cloudLit, cloudMask * 0.34);
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -137,7 +270,8 @@ function createVolumetricGodRays(sunDir) {
     fog: false,
     uniforms: {
       uTime: { value: 0 },
-      uColor: { value: new THREE.Color(0xffbd66) }
+      uColor: { value: new THREE.Color(0xffbd66) },
+      uAlphaScale: { value: 1.0 }
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -154,6 +288,7 @@ function createVolumetricGodRays(sunDir) {
     fragmentShader: /* glsl */ `
       uniform float uTime;
       uniform vec3 uColor;
+      uniform float uAlphaScale;
       varying vec2 vUv;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
@@ -174,26 +309,22 @@ function createVolumetricGodRays(sunDir) {
 
       void main() {
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
-        // Smooth grazing-angle Fresnel fade so sheet edges never look flat
         float viewFade = pow(abs(dot(normalize(vWorldNormal), viewDir)), 1.05);
         viewFade = smoothstep(0.06, 0.65, viewFade);
 
-        // Bell-shaped lateral fade + smooth top/bottom falloff
         float edgeX = pow(sin(vUv.x * 3.14159265), 1.85);
         float lengthFade = smoothstep(0.0, 0.22, vUv.y) * smoothstep(1.0, 0.05, vUv.y);
 
-        // Multi-frequency crepuscular ray streaks along the shaft axis
         float streak1 = noise(vec2(vUv.x * 11.0 + uTime * 0.035, vUv.y * 1.8 - uTime * 0.015));
         float streak2 = noise(vec2(vUv.x * 24.0 - uTime * 0.025, vUv.y * 2.8));
         float rays = 0.28 + 0.72 * pow(streak1 * 0.65 + streak2 * 0.35, 1.25);
 
-        float alpha = edgeX * lengthFade * viewFade * rays * 0.24;
+        float alpha = edgeX * lengthFade * viewFade * rays * 0.24 * uAlphaScale;
         gl_FragColor = vec4(uColor * alpha * 1.55, alpha);
       }
     `
   });
 
-  // Curved open ray sheet (18x16) so rays stay soft & volumetric from every orbit angle
   const buildCurvedShaftGeo = (widthTop, widthBot, length) => {
     const segX = 18;
     const segY = 16;
@@ -229,19 +360,16 @@ function createVolumetricGodRays(sunDir) {
     return geo;
   };
 
-  // Dramatic diagonal crepuscular slant streaming from behind the viaduct arches down onto the river
   const rayDir = new THREE.Vector3(-sunDir.x, -0.38, -sunDir.z).normalize();
   const downRef = new THREE.Vector3(0, -1, 0);
   const alignQuat = new THREE.Quaternion().setFromUnitVectors(downRef, rayDir);
 
-  // Position beams directly piercing through the central arches (z = -32, -16, 0, +16)
   const shaftSpecs = [
     { pos: [4, -9.5, -28], wt: 4.5, wb: 11.5, len: 38, rotY: 0.2 },
     { pos: [5, -9.0, -14], wt: 5.0, wb: 12.5, len: 40, rotY: -0.15 },
     { pos: [6, -8.5, 1.5], wt: 5.5, wb: 13.5, len: 42, rotY: 0.25 },
     { pos: [5, -9.5, 16], wt: 4.8, wb: 12.0, len: 38, rotY: -0.2 },
     { pos: [2, -8.0, -44], wt: 5.5, wb: 14.0, len: 42, rotY: 0.1 },
-    // Cross-angled sister sheets so beams stay visible cleanly from Preset 5 & side orbits
     { pos: [5, -9.0, -14], wt: 5.0, wb: 12.5, len: 40, rotY: 1.05 },
     { pos: [6, -8.5, 1.5], wt: 5.5, wb: 13.5, len: 42, rotY: -1.1 },
     { pos: [4, -9.5, -28], wt: 4.5, wb: 11.5, len: 38, rotY: 1.15 }
@@ -259,10 +387,6 @@ function createVolumetricGodRays(sunDir) {
   return { group, shaftMat };
 }
 
-/**
- * Soft drifting golden valley mist veils pooling near the canyon floor (Y = -21 to -12)
- * around the lower viaduct piers and riverbanks.
- */
 function createValleyMistLayers() {
   const group = new THREE.Group();
   group.name = 'ValleyMistLayers';
@@ -274,7 +398,7 @@ function createValleyMistLayers() {
     fog: false,
     uniforms: {
       uTime: { value: 0 },
-      uColor: { value: new THREE.Color(0xd98b4e) }
+      uColor: { value: new THREE.Color(0xe59b5c) }
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -317,58 +441,44 @@ function createValleyMistLayers() {
       }
 
       void main() {
-        vec2 center = vUv - vec2(0.5);
-        float radial = smoothstep(0.5, 0.12, length(center));
-        float cloud = fbm(vWorldPos.xz * 0.035 + vec2(uTime * 0.018, -uTime * 0.008));
-        float alpha = radial * smoothstep(0.32, 0.78, cloud) * 0.16;
+        vec2 centered = vUv - vec2(0.5);
+        float radial = 1.0 - smoothstep(0.18, 0.5, length(centered));
+        float n = fbm(vWorldPos.xz * 0.018 + vec2(uTime * 0.015, -uTime * 0.01));
+        float wisp = smoothstep(0.28, 0.78, n);
+        float distFade = 1.0 - smoothstep(70.0, 260.0, length(cameraPosition - vWorldPos));
+        float alpha = radial * wisp * distFade * 0.28;
         gl_FragColor = vec4(uColor, alpha);
       }
     `
   });
 
-  // High-subdivision gently undulating mist sheet (zero flat rigid look)
-  const buildMistGeo = (w, d) => {
-    const geo = new THREE.PlaneGeometry(w, d, 24, 24);
-    geo.rotateX(-Math.PI / 2);
-    const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const z = pos.getZ(i);
-      pos.setY(i, Math.sin(x * 0.06) * Math.cos(z * 0.06) * 0.9);
-    }
-    return geo;
-  };
+  const planeGeo = new THREE.PlaneGeometry(340, 340, 1, 1);
+  planeGeo.rotateX(-Math.PI / 2);
 
-  for (const layer of [
-    { y: -19.2, w: 170, d: 130, x: -6, z: -6 },
-    { y: -15.5, w: 150, d: 110, x: -12, z: -12 }
-  ]) {
-    const m = new THREE.Mesh(buildMistGeo(layer.w, layer.d), mistMat);
-    m.position.set(layer.x, layer.y, layer.z);
-    group.add(m);
+  for (const yLevel of [-19.5, -14.8]) {
+    const layer = new THREE.Mesh(planeGeo, mistMat);
+    layer.position.y = yLevel;
+    group.add(layer);
   }
 
   return { group, mistMat };
 }
 
-/**
- * Subtle golden canyon dust / mist motes drifting gently in the sunset light.
- */
 function createCanyonDustParticles() {
-  const count = 850;
+  const count = 420;
   const positions = new Float32Array(count * 3);
-  const scales = new Float32Array(count);
+  const phases = new Float32Array(count);
 
   for (let i = 0; i < count; i++) {
-    positions[i * 3] = (Math.random() - 0.5) * 120;
-    positions[i * 3 + 1] = WORLD_CONFIG.riverY + 1.5 + Math.random() * 28;
-    positions[i * 3 + 2] = (Math.random() - 0.5) * 130;
-    scales[i] = 0.6 + Math.random() * 1.6;
+    positions[i * 3] = (Math.random() - 0.5) * 90;
+    positions[i * 3 + 1] = -18 + Math.random() * 28;
+    positions[i * 3 + 2] = (Math.random() - 0.5) * 140;
+    phases[i] = Math.random() * Math.PI * 2;
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('aScale', new THREE.BufferAttribute(scales, 1));
+  geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
 
   const mat = new THREE.ShaderMaterial({
     transparent: true,
@@ -376,19 +486,20 @@ function createCanyonDustParticles() {
     blending: THREE.AdditiveBlending,
     uniforms: {
       uTime: { value: 0 },
-      uColor: { value: new THREE.Color(0xffca7a) }
+      uColor: { value: new THREE.Color(0xffcf82) }
     },
     vertexShader: /* glsl */ `
-      attribute float aScale;
       uniform float uTime;
+      attribute float aPhase;
       varying float vAlpha;
       void main() {
         vec3 p = position;
-        p.x += sin(uTime * 0.18 + position.z * 0.1) * 1.4;
-        p.y += cos(uTime * 0.14 + position.x * 0.08) * 0.8;
+        p.x += sin(uTime * 0.25 + aPhase) * 1.4;
+        p.y += cos(uTime * 0.3 + aPhase * 1.3) * 0.8;
         vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
-        gl_PointSize = clamp((130.0 * aScale) / max(1.0, -mvPos.z), 1.5, 7.0);
-        vAlpha = smoothstep(140.0, 20.0, -mvPos.z) * 0.45;
+        float dist = -mvPos.z;
+        vAlpha = smoothstep(85.0, 10.0, dist) * (0.4 + 0.4 * sin(uTime * 1.2 + aPhase));
+        gl_PointSize = clamp(120.0 / max(1.0, dist), 1.5, 4.5);
         gl_Position = projectionMatrix * mvPos;
       }
     `,
@@ -396,11 +507,10 @@ function createCanyonDustParticles() {
       uniform vec3 uColor;
       varying float vAlpha;
       void main() {
-        vec2 c = gl_PointCoord - vec2(0.5);
-        float r = dot(c, c);
-        if (r > 0.25) discard;
-        float glow = exp(-r * 14.0);
-        gl_FragColor = vec4(uColor * glow, glow * vAlpha);
+        float d = length(gl_PointCoord - vec2(0.5));
+        if (d > 0.5) discard;
+        float glow = smoothstep(0.5, 0.05, d);
+        gl_FragColor = vec4(uColor * glow, glow * vAlpha * 0.55);
       }
     `
   });
@@ -411,17 +521,154 @@ function createCanyonDustParticles() {
 }
 
 /**
- * Sets up Golden Hour Exterior Atmosphere (sky dome, FogExp2, backlit directional sun,
- * canyon hemisphere bounce, volumetric god-rays, valley mist veils, and golden dust motes).
+ * 3D Volumetric Stylized Cloud Banks (InstancedMesh) with Fresnel edge fade & dynamic day-cycle colors.
+ */
+function createVolumetricClouds(sunDir) {
+  const rawGeo = new THREE.SphereGeometry(1.0, 20, 14);
+  const pos = rawGeo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const bump = 1.0 + 0.12 * Math.sin(x * 3.1 + y * 2.4) * Math.cos(z * 2.9);
+    const flatY = y < 0 ? y * 0.58 : y * 0.90;
+    pos.setXYZ(i, x * bump, flatY * bump, z * bump);
+  }
+  rawGeo.deleteAttribute('uv');
+  rawGeo.deleteAttribute('normal');
+  const geo = mergeVertices(rawGeo, 1e-4);
+  rawGeo.dispose();
+  geo.computeVertexNormals();
+
+  const cloudMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uSunDir: { value: sunDir.clone() },
+      uHorizonCol: { value: DAY_KEYFRAMES[0].fogColor.clone() },
+      uCloudLit: { value: DAY_KEYFRAMES[0].cloudLit.clone() },
+      uCloudMid: { value: DAY_KEYFRAMES[0].cloudMid.clone() },
+      uCloudShadow: { value: DAY_KEYFRAMES[0].cloudShadow.clone() }
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vDist;
+      void main() {
+        vec4 localPos = vec4(position, 1.0);
+        vec3 localN = normal;
+        #ifdef USE_INSTANCING
+          localPos = instanceMatrix * localPos;
+          localN = normalize(mat3(instanceMatrix) * localN);
+        #endif
+        localPos.y += sin(uTime * 0.35 + localPos.x * 0.02 + localPos.z * 0.02) * 0.8;
+        vec4 wp = modelMatrix * localPos;
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * localN);
+        vec4 mvPos = viewMatrix * wp;
+        vDist = -mvPos.z;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      uniform vec3 uHorizonCol;
+      uniform vec3 uCloudLit;
+      uniform vec3 uCloudMid;
+      uniform vec3 uCloudShadow;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vDist;
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 L = normalize(uSunDir);
+
+        float topMix = smoothstep(-0.35, 0.72, N.y);
+        float sunWrap = clamp(dot(N, L) * 0.55 + 0.45, 0.0, 1.0);
+        float rim = pow(max(dot(-V, L), 0.0), 4.0) * (1.0 - abs(dot(N, V)));
+
+        vec3 col = mix(uCloudShadow, uCloudMid, smoothstep(0.05, 0.55, topMix * 0.7 + sunWrap * 0.3));
+        col = mix(col, uCloudLit, smoothstep(0.38, 0.92, topMix * 0.6 + sunWrap * 0.55));
+        col += uCloudLit * rim * 0.36;
+
+        float distFade = smoothstep(260.0, 560.0, vDist);
+        col = mix(col, uHorizonCol, distFade * 0.35);
+
+        float viewDot = abs(dot(N, V));
+        float edgeAlpha = pow(viewDot, 1.35);
+        float alpha = smoothstep(0.04, 0.75, edgeAlpha) * 0.90;
+
+        gl_FragColor = vec4(col, alpha);
+      }
+    `
+  });
+
+  const clusterCount = 28;
+  const puffsPerCluster = 6;
+  const totalPuffs = clusterCount * puffsPerCluster;
+  const cloudInst = new THREE.InstancedMesh(geo, cloudMat, totalPuffs);
+  cloudInst.name = 'VolumetricClouds';
+  cloudInst.frustumCulled = false;
+
+  const dummy = new THREE.Object3D();
+  let seed = 19.37;
+  const rand = () => {
+    seed = (seed * 9301 + 49297) % 233280;
+    return seed / 233280;
+  };
+
+  let idx = 0;
+  for (let c = 0; c < clusterCount; c++) {
+    const baseAngle = (c / clusterCount) * Math.PI * 2.0 + (rand() - 0.5) * 0.16;
+    const radius = 220.0 + rand() * 200.0;
+    const cx = Math.cos(baseAngle) * radius;
+    const cz = Math.sin(baseAngle) * radius;
+    const cy = 46.0 + rand() * 82.0;
+    const clusterScale = 1.0 + rand() * 0.85;
+
+    for (let p = 0; p < puffsPerCluster; p++) {
+      const puffAngle = (p / puffsPerCluster) * Math.PI * 2.0 + rand() * 0.4;
+      const spread = p === 0 ? 0.0 : (8.0 + rand() * 14.0) * clusterScale;
+      const px = cx + Math.cos(puffAngle) * spread;
+      const pz = cz + Math.sin(puffAngle) * spread;
+      const py = cy + (p === 0 ? 4.5 : (rand() - 0.35) * 6.5) * clusterScale;
+
+      const sx = (p === 0 ? 18.0 : 10.0 + rand() * 9.0) * clusterScale;
+      const sy = (p === 0 ? 10.5 : 6.0 + rand() * 5.0) * clusterScale;
+      const sz = (p === 0 ? 15.0 : 9.0 + rand() * 8.0) * clusterScale;
+
+      dummy.position.set(px, py, pz);
+      dummy.rotation.set(0, rand() * Math.PI * 2.0, 0);
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      cloudInst.setMatrixAt(idx++, dummy.matrix);
+    }
+  }
+  cloudInst.instanceMatrix.needsUpdate = true;
+
+  return { cloudInst, cloudMat };
+}
+
+/**
+ * Sets up Exterior Atmosphere + 360s Slow Peaceful Time-of-Day Cycle starting at phase 0 (Golden Sunset).
  */
 export function createExteriorAtmosphere(scene) {
   const sunDir = WORLD_CONFIG.sunDirection.clone().normalize();
 
-  scene.background = new THREE.Color(0x1f1421);
+  scene.background = new THREE.Color(0x281b2d);
   scene.fog = new THREE.FogExp2(WORLD_CONFIG.fogColorHex, WORLD_CONFIG.exteriorFogDensity);
+  scene.userData.currentExteriorFogDensity = WORLD_CONFIG.exteriorFogDensity;
 
   const { skyMesh, skyMat } = createGoldenSunsetSky(sunDir);
   scene.add(skyMesh);
+
+  const { cloudInst, cloudMat } = createVolumetricClouds(sunDir);
+  scene.add(cloudInst);
 
   const { group: godRayGroup, shaftMat } = createVolumetricGodRays(sunDir);
   scene.add(godRayGroup);
@@ -453,20 +700,99 @@ export function createExteriorAtmosphere(scene) {
   canyonBounce.position.set(52, 16, 42);
   scene.add(canyonBounce);
 
+  const dayState = {
+    dayPhase: 0.0,
+    twilightFactor: 0.0,
+    starVisibility: 0.0,
+    sunDir: sunDir.clone(),
+    sunShaderColor: DAY_KEYFRAMES[0].sunShaderColor.clone(),
+    fogColor: DAY_KEYFRAMES[0].fogColor.clone(),
+    fogDensity: WORLD_CONFIG.exteriorFogDensity,
+    skyZenith: DAY_KEYFRAMES[0].zenith.clone(),
+    skyMid: DAY_KEYFRAMES[0].mid.clone(),
+    skyHorizon: DAY_KEYFRAMES[0].horizon.clone()
+  };
+
+  function sampleDayCycle(elapsedTime) {
+    const phase = ((elapsedTime % WORLD_CONFIG.dayCycleSeconds) / WORLD_CONFIG.dayCycleSeconds + 1.0) % 1.0;
+    const scaled = phase * DAY_KEYFRAMES.length;
+    const i0 = Math.floor(scaled) % DAY_KEYFRAMES.length;
+    const i1 = (i0 + 1) % DAY_KEYFRAMES.length;
+    const t = smoothBlend(scaled - Math.floor(scaled));
+
+    const k0 = DAY_KEYFRAMES[i0];
+    const k1 = DAY_KEYFRAMES[i1];
+
+    dayState.dayPhase = phase;
+    dayState.twilightFactor = k0.twilightFactor + (k1.twilightFactor - k0.twilightFactor) * t;
+    dayState.starVisibility = k0.starVisibility + (k1.starVisibility - k0.starVisibility) * t;
+    dayState.sunDir.lerpVectors(k0.sunDir, k1.sunDir, t).normalize();
+    dayState.sunShaderColor.lerpVectors(k0.sunShaderColor, k1.sunShaderColor, t);
+    dayState.fogColor.lerpColors(k0.fogColor, k1.fogColor, t);
+    dayState.fogDensity = k0.fogDensity + (k1.fogDensity - k0.fogDensity) * t;
+
+    dayState.skyZenith.lerpColors(k0.zenith, k1.zenith, t);
+    dayState.skyMid.lerpColors(k0.mid, k1.mid, t);
+    dayState.skyHorizon.lerpColors(k0.horizon, k1.horizon, t);
+
+    // Sky & Cloud uniforms
+    skyMat.uniforms.uSunDir.value.copy(dayState.sunDir);
+    skyMat.uniforms.uZenithCol.value.copy(dayState.skyZenith);
+    skyMat.uniforms.uMidCol.value.copy(dayState.skyMid);
+    skyMat.uniforms.uHorizonCol.value.copy(dayState.skyHorizon);
+    skyMat.uniforms.uValleyCol.value.lerpColors(k0.valley, k1.valley, t);
+    skyMat.uniforms.uStarVisibility.value = dayState.starVisibility;
+    skyMat.uniforms.uTwilight.value = dayState.twilightFactor;
+
+    cloudMat.uniforms.uSunDir.value.copy(dayState.sunDir);
+    cloudMat.uniforms.uHorizonCol.value.copy(dayState.fogColor);
+    cloudMat.uniforms.uCloudLit.value.lerpColors(k0.cloudLit, k1.cloudLit, t);
+    cloudMat.uniforms.uCloudMid.value.lerpColors(k0.cloudMid, k1.cloudMid, t);
+    cloudMat.uniforms.uCloudShadow.value.lerpColors(k0.cloudShadow, k1.cloudShadow, t);
+
+    // Scene Fog & Lights
+    scene.fog.color.copy(dayState.fogColor);
+    scene.userData.currentExteriorFogDensity = dayState.fogDensity;
+    if (scene.userData.atmosphereMode !== 'interior') {
+      scene.fog.density = dayState.fogDensity;
+    }
+
+    sunLight.position.copy(dayState.sunDir).multiplyScalar(115);
+    sunLight.color.lerpColors(k0.sunColor, k1.sunColor, t);
+    sunLight.intensity = k0.sunIntensity + (k1.sunIntensity - k0.sunIntensity) * t;
+
+    canyonHemi.color.lerpColors(k0.hemiSky, k1.hemiSky, t);
+    canyonHemi.groundColor.lerpColors(k0.hemiGround, k1.hemiGround, t);
+    canyonHemi.intensity = k0.hemiIntensity + (k1.hemiIntensity - k0.hemiIntensity) * t;
+
+    canyonBounce.color.lerpColors(k0.bounceColor, k1.bounceColor, t);
+    canyonBounce.intensity = k0.bounceIntensity + (k1.bounceIntensity - k0.bounceIntensity) * t;
+
+    shaftMat.uniforms.uColor.value.lerpColors(k0.sunColor, k1.sunColor, t);
+    shaftMat.uniforms.uAlphaScale.value = k0.godRayAlpha + (k1.godRayAlpha - k0.godRayAlpha) * t;
+    mistMat.uniforms.uColor.value.copy(dayState.fogColor);
+    dustMat.uniforms.uColor.value.lerpColors(k0.sunColor, k1.sunColor, t);
+  }
+
   return {
     sunLight,
     canyonHemi,
     canyonBounce,
     skyMesh,
+    cloudInst,
     godRayGroup,
     valleyMistGroup,
     dustPoints,
+    getDayState: () => dayState,
     update(elapsedTime, isExterior = true) {
+      sampleDayCycle(elapsedTime);
       skyMat.uniforms.uTime.value = elapsedTime;
+      cloudMat.uniforms.uTime.value = elapsedTime;
+      cloudInst.rotation.y = elapsedTime * 0.0042;
+      cloudInst.visible = isExterior;
       shaftMat.uniforms.uTime.value = elapsedTime;
       mistMat.uniforms.uTime.value = elapsedTime;
       dustMat.uniforms.uTime.value = elapsedTime;
-      // Hide exterior-only mist veils & shafts when camera is inside the dining car
       godRayGroup.visible = isExterior;
       valleyMistGroup.visible = isExterior;
     }

@@ -8,6 +8,7 @@ export const CAMERA_VIEWS = {
     label: '3. Şahıs Takip',
     mode: 'exterior',
     showExteriorFX: true,
+    anchor: 'dining',
     fov: 50,
     minDistance: 7.0,
     maxDistance: 75.0,
@@ -23,6 +24,7 @@ export const CAMERA_VIEWS = {
     label: 'Makinist Kabini',
     mode: 'exterior',
     showExteriorFX: true,
+    anchor: 'loco',
     fov: 54,
     minDistance: 1.0,
     maxDistance: 2.0,
@@ -30,14 +32,16 @@ export const CAMERA_VIEWS = {
     maxPolarAngle: Math.PI * 0.64,
     minAzimuthAngle: -0.36,
     maxAzimuthAngle: 0.36,
-    position: new THREE.Vector3(1.19, 1.94, -16.5),
-    target: new THREE.Vector3(1.02, 1.84, -18.0)
+    // Relative to LocomotivePivot center (-21.4m from hero)
+    position: new THREE.Vector3(1.19, 1.94, 4.9),
+    target: new THREE.Vector3(1.02, 1.84, 3.4)
   },
   dining: {
     id: 'dining',
     label: 'Restoran Masası',
     mode: 'interior',
     showExteriorFX: false,
+    anchor: 'dining',
     fov: 52,
     minDistance: 0.7,
     maxDistance: 1.75,
@@ -53,6 +57,7 @@ export const CAMERA_VIEWS = {
     label: '1 · Koridor',
     mode: 'interior',
     showExteriorFX: false,
+    anchor: 'dining',
     fov: 46,
     minDistance: 0.35,
     maxDistance: 12.0,
@@ -68,6 +73,7 @@ export const CAMERA_VIEWS = {
     label: '2 · Bölme',
     mode: 'interior',
     showExteriorFX: false,
+    anchor: 'dining',
     fov: 46,
     minDistance: 0.35,
     maxDistance: 12.0,
@@ -83,6 +89,7 @@ export const CAMERA_VIEWS = {
     label: '3 · Perde',
     mode: 'interior',
     showExteriorFX: false,
+    anchor: 'dining',
     fov: 46,
     minDistance: 0.35,
     maxDistance: 12.0,
@@ -98,6 +105,7 @@ export const CAMERA_VIEWS = {
     label: '4 · Tavan',
     mode: 'interior',
     showExteriorFX: false,
+    anchor: 'dining',
     fov: 46,
     minDistance: 0.35,
     maxDistance: 12.0,
@@ -113,6 +121,7 @@ export const CAMERA_VIEWS = {
     label: '5 · Kanyon',
     mode: 'exterior',
     showExteriorFX: true,
+    anchor: 'dining',
     fov: 52,
     minDistance: 3.0,
     maxDistance: 140.0,
@@ -126,12 +135,17 @@ export const CAMERA_VIEWS = {
 };
 
 /**
- * Playable Multi-Camera System anchored to Floating Origin (trainGroup fixed at Z = 0).
- * Supports smooth 0.85s transitions between follow, cab, dining, and backup 1-5 views.
+ * Playable Multi-Camera System anchored to Articulated Train Cars along Curved Tracks.
+ * Transforms cab via locomotive pose and interior views via diningCarGroup rotation.
  */
 export function createGameCameraSystem({ camera, controls, scene, setAtmosphereMode, onViewChange }) {
   let activeViewId = 'follow';
   let activeSpec = CAMERA_VIEWS.follow;
+
+  const lastAnchorPos = new THREE.Vector3();
+  let lastAnchorYaw = 0;
+  let anchorInitialized = false;
+  let latestAnchors = null;
 
   const transition = {
     active: false,
@@ -143,13 +157,47 @@ export function createGameCameraSystem({ camera, controls, scene, setAtmosphereM
     goalTarget: new THREE.Vector3()
   };
 
-  function applyOrbitLimits(spec) {
+  const yAxis = new THREE.Vector3(0, 1, 0);
+  const tmpGoalPos = new THREE.Vector3();
+  const tmpGoalTarget = new THREE.Vector3();
+  const deltaPos = new THREE.Vector3();
+
+  function getAnchorPose(spec, anchors) {
+    if (spec.anchor === 'loco' && anchors?.locoGroup) {
+      return {
+        pos: anchors.locoGroup.position,
+        yaw: anchors.locoGroup.rotation.y
+      };
+    }
+    if (anchors?.diningCarGroup) {
+      return {
+        pos: anchors.diningCarGroup.position,
+        yaw: anchors.diningCarGroup.rotation.y
+      };
+    }
+    if (spec.anchor === 'loco') {
+      return { pos: new THREE.Vector3(0, 0, -21.4), yaw: 0 };
+    }
+    return { pos: new THREE.Vector3(0, 0, 0), yaw: 0 };
+  }
+
+  function transformByPose(localVec, pose, outVec, yawScale = 1.0) {
+    outVec.copy(localVec).applyAxisAngle(yAxis, pose.yaw * yawScale).add(pose.pos);
+    return outVec;
+  }
+
+  function applyOrbitLimits(spec, yawOffset = 0) {
     controls.minDistance = spec.minDistance;
     controls.maxDistance = spec.maxDistance;
     controls.minPolarAngle = spec.minPolarAngle;
     controls.maxPolarAngle = spec.maxPolarAngle;
-    controls.minAzimuthAngle = spec.minAzimuthAngle;
-    controls.maxAzimuthAngle = spec.maxAzimuthAngle;
+    if (Number.isFinite(spec.minAzimuthAngle) && Number.isFinite(spec.maxAzimuthAngle)) {
+      controls.minAzimuthAngle = spec.minAzimuthAngle + yawOffset;
+      controls.maxAzimuthAngle = spec.maxAzimuthAngle + yawOffset;
+    } else {
+      controls.minAzimuthAngle = spec.minAzimuthAngle;
+      controls.maxAzimuthAngle = spec.maxAzimuthAngle;
+    }
   }
 
   function setView(viewId, { instant = false } = {}) {
@@ -162,20 +210,30 @@ export function createGameCameraSystem({ camera, controls, scene, setAtmosphereM
     setAtmosphereMode(scene, spec.mode);
     camera.fov = spec.fov;
     camera.updateProjectionMatrix();
-    applyOrbitLimits(spec);
+
+    const pose = getAnchorPose(spec, latestAnchors);
+    lastAnchorPos.copy(pose.pos);
+    lastAnchorYaw = pose.yaw;
+    anchorInitialized = true;
+
+    const yawScale = activeViewId === 'follow' || activeViewId === '5' ? 0.55 : 1.0;
+    applyOrbitLimits(spec, pose.yaw * yawScale);
+
+    transformByPose(spec.position, pose, tmpGoalPos, yawScale);
+    transformByPose(spec.target, pose, tmpGoalTarget, yawScale);
 
     if (instant) {
       transition.active = false;
-      camera.position.copy(spec.position);
-      controls.target.copy(spec.target);
+      camera.position.copy(tmpGoalPos);
+      controls.target.copy(tmpGoalTarget);
       controls.update();
     } else {
       transition.active = true;
       transition.progress = 0;
       transition.startPos.copy(camera.position);
       transition.startTarget.copy(controls.target);
-      transition.goalPos.copy(spec.position);
-      transition.goalTarget.copy(spec.target);
+      transition.goalPos.copy(tmpGoalPos);
+      transition.goalTarget.copy(tmpGoalTarget);
     }
 
     onViewChange?.(activeViewId, spec);
@@ -191,20 +249,51 @@ export function createGameCameraSystem({ camera, controls, scene, setAtmosphereM
     transition.active = false;
   });
 
-  function update(dt) {
+  function update(dt, anchors = null) {
+    if (anchors) latestAnchors = anchors;
+    const pose = getAnchorPose(activeSpec, latestAnchors);
+
+    if (!anchorInitialized) {
+      lastAnchorPos.copy(pose.pos);
+      lastAnchorYaw = pose.yaw;
+      anchorInitialized = true;
+    }
+
+    const yawScale = activeViewId === 'follow' || activeViewId === '5' ? 0.55 : 1.0;
+    applyOrbitLimits(activeSpec, pose.yaw * yawScale);
+
     if (transition.active) {
       transition.progress = Math.min(1, transition.progress + dt / transition.duration);
       const t = transition.progress;
       const ease = t * t * (3 - 2 * t);
 
-      camera.position.lerpVectors(transition.startPos, transition.goalPos, ease);
-      controls.target.lerpVectors(transition.startTarget, transition.goalTarget, ease);
+      // Update live rotated goals so transition lands cleanly inside moving cab or dining salon
+      transformByPose(activeSpec.position, pose, tmpGoalPos, yawScale);
+      transformByPose(activeSpec.target, pose, tmpGoalTarget, yawScale);
+      camera.position.lerpVectors(transition.startPos, tmpGoalPos, ease);
+      controls.target.lerpVectors(transition.startTarget, tmpGoalTarget, ease);
 
       if (transition.progress >= 1) {
         transition.active = false;
       }
+    } else {
+      // Carry active camera & orbit target seamlessly around curved track bends
+      deltaPos.subVectors(pose.pos, lastAnchorPos);
+      const dYaw = pose.yaw - lastAnchorYaw;
+
+      if (deltaPos.lengthSq() > 1e-10) {
+        camera.position.add(deltaPos);
+        controls.target.add(deltaPos);
+      }
+      if (Math.abs(dYaw) > 1e-7) {
+        const effDeltaYaw = activeViewId === 'follow' || activeViewId === '5' ? dYaw * 0.55 : dYaw;
+        camera.position.sub(pose.pos).applyAxisAngle(yAxis, effDeltaYaw).add(pose.pos);
+        controls.target.sub(pose.pos).applyAxisAngle(yAxis, effDeltaYaw).add(pose.pos);
+      }
     }
 
+    lastAnchorPos.copy(pose.pos);
+    lastAnchorYaw = pose.yaw;
     controls.update();
   }
 
