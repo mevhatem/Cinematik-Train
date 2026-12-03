@@ -16,7 +16,7 @@ export const CAMERA_VIEWS = {
     maxPolarAngle: Math.PI * 0.82,
     minAzimuthAngle: -Infinity,
     maxAzimuthAngle: Infinity,
-    position: new THREE.Vector3(22.0, 4.8, 19.5),
+    position: new THREE.Vector3(24.5, 6.0, 22.5),
     target: new THREE.Vector3(0.0, 0.8, -5.0)
   },
   cab: {
@@ -175,6 +175,7 @@ export function createGameCameraSystem({ camera, controls, scene, setAtmosphereM
 
   const transition = {
     active: false,
+    targetViewId: 'follow',
     progress: 0,
     duration: 0.85,
     startPos: new THREE.Vector3(),
@@ -272,7 +273,7 @@ export function createGameCameraSystem({ camera, controls, scene, setAtmosphereM
     }
   }
 
-  function setView(viewId, { instant = false } = {}) {
+  function setView(viewId, { instant = false, duration = 0.85 } = {}) {
     const spec = CAMERA_VIEWS[viewId];
     if (!spec) return;
 
@@ -305,6 +306,7 @@ export function createGameCameraSystem({ camera, controls, scene, setAtmosphereM
 
     if (instant) {
       transition.active = false;
+      transition.targetViewId = activeViewId;
       camera.position.copy(tmpGoalPos);
       controls.target.copy(tmpGoalTarget);
       if (activeViewId === 'walk') {
@@ -314,7 +316,9 @@ export function createGameCameraSystem({ camera, controls, scene, setAtmosphereM
       }
     } else {
       transition.active = true;
+      transition.targetViewId = activeViewId;
       transition.progress = 0;
+      transition.duration = Math.max(0.05, Number.isFinite(duration) ? duration : 0.85);
       transition.startPos.copy(camera.position);
       transition.startTarget.copy(controls.target);
       transition.goalPos.copy(tmpGoalPos);
@@ -384,7 +388,7 @@ export function createGameCameraSystem({ camera, controls, scene, setAtmosphereM
       if (transition.active) {
         transition.progress = Math.min(1, transition.progress + dt / transition.duration);
         const t = transition.progress;
-        const ease = t * t * (3 - 2 * t);
+        const ease = t * t * t * (t * (t * 6 - 15) + 10);
         camera.position.lerpVectors(transition.startPos, tmpGoalPos, ease);
         controls.target.lerpVectors(transition.startTarget, tmpGoalTarget, ease);
         camera.lookAt(controls.target);
@@ -398,7 +402,7 @@ export function createGameCameraSystem({ camera, controls, scene, setAtmosphereM
       if (transition.active) {
         transition.progress = Math.min(1, transition.progress + dt / transition.duration);
         const t = transition.progress;
-        const ease = t * t * (3 - 2 * t);
+        const ease = t * t * t * (t * (t * 6 - 15) + 10);
 
         transformByPose(activeSpec.position, pose, tmpGoalPos, yawScale);
         transformByPose(activeSpec.target, pose, tmpGoalTarget, yawScale);
@@ -436,6 +440,9 @@ export function createGameCameraSystem({ camera, controls, scene, setAtmosphereM
     setView,
     cyclePlayableMode,
     update,
+    isTransitioning: () => transition.active,
+    getTransitionTargetViewId: () => transition.targetViewId,
+    getTargetSpec: () => (transition.active ? CAMERA_VIEWS[transition.targetViewId] || activeSpec : activeSpec),
     getActiveViewId: () => activeViewId,
     getActiveSpec: () => activeSpec,
     getWalkLocalPos: () => walkPos.clone()

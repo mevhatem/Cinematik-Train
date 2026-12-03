@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
-const CINEMA_SEQUENCE = ['follow', 'cab', 'dining', '1'];
-const CAMERA_HOLD_SECONDS = 14.0;
+const CINEMA_SEQUENCE = ['follow', 'dining'];
+const CAMERA_HOLD_SECONDS = 52.0;
 const CRUISE_TARGET_KMH = 52.0;
 
 /**
@@ -21,8 +21,8 @@ export function createCinemaAutopilot({ trainController, stationSystem, gameCame
   let followOrbitPhase = 0;
   let userPauseTimer = 0;
 
-  // Base vector for gentle orbital pan in 'follow' mode
-  const baseFollowOffset = new THREE.Vector3(22.0, 4.0, 24.5);
+  // Majestic high/wide base vector for gentle orbital pan in 'follow' mode
+  const baseFollowOffset = new THREE.Vector3(25.0, 6.2, 23.0);
   const tempOffset = new THREE.Vector3();
 
   if (controls) {
@@ -31,11 +31,11 @@ export function createCinemaAutopilot({ trainController, stationSystem, gameCame
     });
   }
 
-  function switchCamera(viewId) {
+  function switchCamera(viewId, duration = 2.6) {
     if (!gameCamera) return;
     if (gameCamera.getActiveViewId() !== String(viewId)) {
-      gameCamera.setView(viewId);
-      settleTimer = 1.05; // Let 0.85s camera transition complete before gentle orbital pan
+      gameCamera.setView(viewId, { duration });
+      settleTimer = duration + 0.15; // Let gliding camera transition complete before gentle orbital pan
     }
   }
 
@@ -73,11 +73,14 @@ export function createCinemaAutopilot({ trainController, stationSystem, gameCame
 
       if (st.hasTarget && st.state === 'upcoming' && st.deltaZMeters <= 32.0) {
         state = 'APPROACH';
-        switchCamera('follow');
+        switchCamera('cab');
       }
     } else if (state === 'APPROACH') {
       if (!st.hasTarget || st.state === 'departed') {
         state = 'CRUISE';
+        seqIndex = 0;
+        cameraTimer = 0;
+        switchCamera(CINEMA_SEQUENCE[seqIndex]);
         return;
       }
 
@@ -105,6 +108,9 @@ export function createCinemaAutopilot({ trainController, stationSystem, gameCame
         }
       } else if (!st.hasTarget || st.state === 'departed') {
         state = 'CRUISE';
+        seqIndex = 0;
+        cameraTimer = 0;
+        switchCamera(CINEMA_SEQUENCE[seqIndex]);
       }
     } else if (state === 'DEPART') {
       departElapsed += dt;
@@ -114,7 +120,9 @@ export function createCinemaAutopilot({ trainController, stationSystem, gameCame
 
       if (departElapsed >= 3.6 || !st.hasTarget || st.state === 'departed' || st.deltaZMeters < -26.0) {
         state = 'CRUISE';
-        cameraTimer = 0; // Fresh 14s cinema hold as we clear the station
+        seqIndex = 0;
+        cameraTimer = 0; // Fresh 52s cinema hold as we clear the station
+        switchCamera(CINEMA_SEQUENCE[seqIndex]);
       }
     }
   }
@@ -129,9 +137,9 @@ export function createCinemaAutopilot({ trainController, stationSystem, gameCame
       settleTimer = Math.max(0, settleTimer - dt);
     }
 
-    // Lock onto exterior 'follow' camera throughout station approach & boarding
+    // Enter engineer 'cab' ONLY during mountain station approach & passenger boarding
     if (state === 'APPROACH' || state === 'BOARDING') {
-      switchCamera('follow');
+      switchCamera('cab');
       cameraTimer = 0;
       seqIndex = 0;
     } else {
@@ -143,11 +151,11 @@ export function createCinemaAutopilot({ trainController, stationSystem, gameCame
       }
     }
 
-    // Gentle orbital pan while in 'follow' mode after transition settles
+    // Gentle orbital pan while in 'follow' mode after gliding transition settles
     if (gameCamera.getActiveViewId() === 'follow' && settleTimer <= 0 && userPauseTimer <= 0 && camera && controls) {
-      followOrbitPhase += dt * 0.14;
-      const yaw = Math.sin(followOrbitPhase) * 0.42;
-      const bobY = Math.sin(followOrbitPhase * 1.4) * 1.15;
+      followOrbitPhase += dt * 0.11;
+      const yaw = Math.sin(followOrbitPhase) * 0.38;
+      const bobY = Math.sin(followOrbitPhase * 1.35) * 1.05;
 
       const cosY = Math.cos(yaw);
       const sinY = Math.sin(yaw);
@@ -158,7 +166,7 @@ export function createCinemaAutopilot({ trainController, stationSystem, gameCame
       );
 
       const goalPos = controls.target.clone().add(tempOffset);
-      camera.position.lerp(goalPos, Math.min(1, dt * 1.8));
+      camera.position.lerp(goalPos, Math.min(1, dt * 1.6));
     }
   }
 

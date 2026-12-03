@@ -1603,12 +1603,17 @@ export function buildCoachShell(materials, layout = COACH_LAYOUT) {
   }
   coachGroup.add(sideWalls);
 
-  coachGroup.add(buildPilastersAndSconces(materials, layout));
-  coachGroup.add(buildLongitudinalMoldingsAndRacks(materials, layout));
-  coachGroup.add(buildVaultedCeiling(materials, layout));
+  const interiorDetailGroup = new THREE.Group();
+  interiorDetailGroup.name = 'InteriorHighPolyDetails';
+  interiorDetailGroup.add(buildPilastersAndSconces(materials, layout));
+  interiorDetailGroup.add(buildLongitudinalMoldingsAndRacks(materials, layout));
+  interiorDetailGroup.add(buildVaultedCeiling(materials, layout));
+  coachGroup.add(interiorDetailGroup);
+
   const bulkheads = buildBulkheads(materials, layout);
   coachGroup.add(bulkheads);
   coachGroup.userData.foreDoorPivot = bulkheads.userData.foreDoorPivot;
+  coachGroup.userData.interiorDetailGroup = interiorDetailGroup;
 
   return coachGroup;
 }

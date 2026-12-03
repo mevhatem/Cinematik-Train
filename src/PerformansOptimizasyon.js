@@ -115,7 +115,7 @@ export function disposeObjectResources(root, sharedSet) {
   };
 
   root.traverse((obj) => {
-    if (obj.isMesh || obj.isInstancedMesh || obj.isPoints || obj.isLine) {
+    if (obj.isMesh || obj.isInstancedMesh || obj.isPoints || obj.isLine || obj.isLineSegments) {
       if (obj.geometry && !isShared(obj.geometry, sharedSet)) {
         obj.geometry.dispose();
       }
@@ -133,9 +133,38 @@ export function disposeObjectResources(root, sharedSet) {
 }
 
 /**
+ * Smart Interior / Exterior Load Balancer:
+ * Renders high-poly interior geometry only when camera is interior, transitioning to interior,
+ * or within 7.5m of the dining car; otherwise swaps to the lightweight warm exterior glow backing.
+ */
+export function updateDiningInteriorVisibility({
+  camera,
+  diningCarGroup,
+  activeSpec,
+  targetSpec = null,
+  isTransitioning = false,
+  interiorGroups = [],
+  exteriorGlowGroup = null,
+  distanceThreshold = 7.5
+} = {}) {
+  const isInteriorActive = activeSpec?.mode === 'interior';
+  const isTransitioningToInterior = Boolean(isTransitioning && targetSpec?.mode === 'interior');
+  const dist = camera && diningCarGroup ? camera.position.distanceTo(diningCarGroup.position) : Infinity;
+  const showHighPoly = isInteriorActive || isTransitioningToInterior || dist <= distanceThreshold;
+
+  for (const grp of interiorGroups) {
+    if (grp) grp.visible = showHighPoly;
+  }
+  if (exteriorGlowGroup) {
+    exteriorGlowGroup.visible = !showHighPoly;
+  }
+  return showHighPoly;
+}
+
+/**
  * Exposes read-only window.__TRAIN_PERF__ live diagnostics getter for QA & runtime profiling.
  */
-export function attachPerfTelemetry(renderer, scene, profile, bloomPass) {
+export function attachPerfTelemetry(renderer, scene, profile, bloomPass, extraStatsProvider = null) {
   renderer.info.autoReset = false;
 
   if (typeof window !== 'undefined') {
@@ -151,6 +180,7 @@ export function attachPerfTelemetry(renderer, scene, profile, bloomPass) {
             }
           });
         }
+        const extra = typeof extraStatsProvider === 'function' ? extraStatsProvider() : extraStatsProvider;
 
         return {
           isMobile: Boolean(profile?.isMobile),
@@ -161,7 +191,11 @@ export function attachPerfTelemetry(renderer, scene, profile, bloomPass) {
           bloomHeight: bloomPass?.renderTargetBright?.height ?? 0,
           drawCalls: renderer.info.render.calls,
           triangles: renderer.info.render.triangles,
-          geometries: renderer.info.memory.geometries
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures,
+          activeChunks: extra?.activeChunks ?? 0,
+          disposedChunks: extra?.disposedChunks ?? 0,
+          interiorHighPolyVisible: Boolean(extra?.interiorHighPolyVisible)
         };
       }
     });

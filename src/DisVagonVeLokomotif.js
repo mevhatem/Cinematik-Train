@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { WORLD_CONFIG } from './DisAtmosfer.js';
 import { COACH_LAYOUT, getVaultY } from './VagonGovde.js';
+import { attachSnowAndWindowLight } from './KanyonVeViyaduk.js';
 
 function fract(x) {
   return x - Math.floor(x);
@@ -780,6 +781,22 @@ function buildDiningCarExteriorCladding(extMats, createBogie, rotatingWheelsList
     group.add(ew);
   }
 
+  // Lightweight warm interior window glow backing visible when exterior load balancer hides high-poly interior
+  const glowBackShape = new THREE.Shape();
+  glowBackShape.moveTo(-len / 2 + 0.28, 0.80);
+  glowBackShape.lineTo(len / 2 - 0.28, 0.80);
+  glowBackShape.lineTo(len / 2 - 0.28, 2.04);
+  glowBackShape.lineTo(-len / 2 + 0.28, 2.04);
+  glowBackShape.closePath();
+  const glowBackGeo = new THREE.ExtrudeGeometry(glowBackShape, { depth: 2.96, bevelEnabled: false });
+  glowBackGeo.translate(0, 0, -1.48);
+  glowBackGeo.rotateY(Math.PI / 2);
+  const diningExteriorWindowGlow = new THREE.Mesh(glowBackGeo, extMats.warmWindowGlow);
+  diningExteriorWindowGlow.name = 'DiningExteriorWindowGlow';
+  diningExteriorWindowGlow.visible = false;
+  group.add(diningExteriorWindowGlow);
+
+  group.userData.diningExteriorWindowGlow = diningExteriorWindowGlow;
   group.add(buildCoachRoofAndUnderframe(extMats, len, createBogie, rotatingWheelsList, { isHero: true }));
   return group;
 }
@@ -1984,7 +2001,12 @@ function createSteamAndSmokeSystem() {
 
   const points = new THREE.Points(geo, mat);
   points.name = 'TrainSmokeAndSteam';
-  points.frustumCulled = false;
+  geo.boundingBox = new THREE.Box3(
+    new THREE.Vector3(-42.0, -5.0, -35.0),
+    new THREE.Vector3(42.0, 26.0, 48.0)
+  );
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 6.0, 2.0), 48.0);
+  points.frustumCulled = true;
 
   const resetPuff = (p, locoPose = null) => {
     p.age = 0;
@@ -2208,6 +2230,19 @@ export function buildExteriorTrainConsist(baseMaterials) {
   group.name = 'ExteriorTrainConsist';
 
   const extMats = createExteriorMaterials(baseMaterials);
+  const trainSnowUniforms = {
+    uWinter: { value: 0.0 },
+    uTime: { value: 0.0 },
+    uWorldXOffset: { value: 0.0 },
+    uWorldZOffset: { value: 0.0 },
+    uTrackCurveParams: { value: new THREE.Vector3(0, 0, 0) }
+  };
+  attachSnowAndWindowLight(extMats.roofSlate, trainSnowUniforms, {
+    snowThreshold: 0.56,
+    snowStrength: 0.68,
+    worldTrackLocked: false,
+    includeWindowGlow: false
+  });
   const createBogie = createPassengerBogieBuilder(extMats);
   const rotatingWheels = [];
 
@@ -2253,10 +2288,15 @@ export function buildExteriorTrainConsist(baseMaterials) {
   return {
     group,
     diningExterior,
+    diningExteriorWindowGlow: diningExterior.userData.diningExteriorWindowGlow,
     locoGroup: locoPivot,
     tender,
     trailingCoaches,
     update(dt, elapsed, travelZ, trainSpeed, showExteriorFX = true, whistleActive = false, regulator = 0.35, curveApi = null) {
+      const seasonWinter = curveApi?.seasonWinter ?? 0.0;
+      trainSnowUniforms.uWinter.value = seasonWinter;
+      trainSnowUniforms.uTime.value = elapsed;
+      extMats.warmWindowGlow.emissiveIntensity = 1.55 + seasonWinter * 0.45;
       // Articulate tender, locomotive, and trailing coaches along curved track arc lengths
       if (curveApi && typeof curveApi.sampleTrackArcPoint === 'function') {
         const heroTrackZ = travelZ;

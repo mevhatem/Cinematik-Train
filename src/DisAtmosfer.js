@@ -4,6 +4,8 @@ import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 /**
  * Shared exterior coordinate & atmosphere contract (starts at phase 0 = Golden Sunset).
  */
+export const SEASON_CYCLE_SECONDS = 1800.0;
+
 export const WORLD_CONFIG = {
   railTopY: -1.18,
   viaductDeckY: -1.32,
@@ -14,7 +16,8 @@ export const WORLD_CONFIG = {
   fogColorHex: 0xd69268,
   exteriorFogDensity: 0.0035,
   interiorFogDensity: 0.00038,
-  dayCycleSeconds: 360.0
+  dayCycleSeconds: 360.0,
+  seasonCycleSeconds: SEASON_CYCLE_SECONDS
 };
 
 // 4 seamless cyclic keyframes for the 360s journey:
@@ -122,6 +125,64 @@ function smoothBlend(t) {
   return t * t * (3 - 2 * t);
 }
 
+function smoothstepRange(edge0, edge1, x) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * 30-minute repeating season curve:
+ * - 0..900s: Normal Season (0.0)
+ * - 900..1800s: Winter Season (1.0)
+ * with smooth ~50s smoothstep crossfade ramps around t = 900s and t = 1800s.
+ */
+export function computeSeasonWinter(seasonElapsed) {
+  const tMod = ((seasonElapsed % SEASON_CYCLE_SECONDS) + SEASON_CYCLE_SECONDS) % SEASON_CYCLE_SECONDS;
+  const rampIn = smoothstepRange(875.0, 925.0, tMod);
+  const rampOut = 1.0 - smoothstepRange(1750.0, 1800.0, tMod);
+  return rampIn * rampOut;
+}
+
+const WINTER_DAY_PALETTE = {
+  zenith: new THREE.Color(0.032, 0.062, 0.21),
+  mid: new THREE.Color(0.24, 0.28, 0.49),
+  horizon: new THREE.Color(0.84, 0.72, 0.76),
+  valley: new THREE.Color(0.22, 0.28, 0.42),
+  fogColor: new THREE.Color(0xa6bbd4),
+  fogDensity: 0.00335,
+  sunColor: new THREE.Color(0xffe1cf),
+  sunShaderColor: new THREE.Vector3(1.42, 1.18, 1.05),
+  hemiSky: new THREE.Color(0x8da9d8),
+  hemiGround: new THREE.Color(0x6c83a6),
+  hemiIntensity: 0.78,
+  bounceColor: new THREE.Color(0x88a2ce),
+  bounceIntensity: 0.56,
+  cloudLit: new THREE.Color(1.12, 1.08, 1.18),
+  cloudMid: new THREE.Color(0.68, 0.72, 0.88),
+  cloudShadow: new THREE.Color(0.26, 0.31, 0.46),
+  rayColor: new THREE.Color(0xdce6fa)
+};
+
+const WINTER_NIGHT_PALETTE = {
+  zenith: new THREE.Color(0.016, 0.028, 0.115),
+  mid: new THREE.Color(0.11, 0.15, 0.34),
+  horizon: new THREE.Color(0.28, 0.32, 0.52),
+  valley: new THREE.Color(0.10, 0.14, 0.26),
+  fogColor: new THREE.Color(0x46547a),
+  fogDensity: 0.0031,
+  sunColor: new THREE.Color(0x9eb8ff),
+  sunShaderColor: new THREE.Vector3(0.76, 0.90, 1.40),
+  hemiSky: new THREE.Color(0x5b73b4),
+  hemiGround: new THREE.Color(0x3b4a70),
+  hemiIntensity: 0.76,
+  bounceColor: new THREE.Color(0x5b72a8),
+  bounceIntensity: 0.42,
+  cloudLit: new THREE.Color(0.58, 0.64, 0.88),
+  cloudMid: new THREE.Color(0.30, 0.35, 0.56),
+  cloudShadow: new THREE.Color(0.14, 0.18, 0.34),
+  rayColor: new THREE.Color(0x9fb8f2)
+};
+
 /**
  * Switches scene FogExp2 density cleanly between dynamic exterior haze and crisp interior dining visibility.
  */
@@ -150,7 +211,8 @@ function createGoldenSunsetSky(sunDir) {
       uHorizonCol: { value: DAY_KEYFRAMES[0].horizon.clone() },
       uValleyCol: { value: DAY_KEYFRAMES[0].valley.clone() },
       uStarVisibility: { value: 0.0 },
-      uTwilight: { value: 0.0 }
+      uTwilight: { value: 0.0 },
+      uWinter: { value: 0.0 }
     },
     vertexShader: /* glsl */ `
       varying vec3 vWorldPos;
@@ -169,6 +231,7 @@ function createGoldenSunsetSky(sunDir) {
       uniform vec3 uValleyCol;
       uniform float uStarVisibility;
       uniform float uTwilight;
+      uniform float uWinter;
       varying vec3 vWorldPos;
 
       float hash(vec2 p) {
@@ -205,18 +268,21 @@ function createGoldenSunsetSky(sunDir) {
           col = mix(uHorizonCol, uValleyCol, smoothstep(0.01, -0.22, h));
         }
 
-        // Solar Mie corona & glowing disc (softens gracefully into gentle lunar halo at twilight)
+        // Solar Mie corona & glowing disc (softens gracefully into gentle lunar halo at twilight & frost-rose in winter)
         float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
         float dayWarmth = 1.0 - uTwilight * 0.78;
         float horizonGlow = pow(sunDot, 3.0) * (1.0 - smoothstep(0.0, 0.55, abs(h - 0.08)));
-        col += vec3(1.10, 0.62, 0.26) * horizonGlow * 0.72 * dayWarmth;
+        vec3 hGlowTint = mix(vec3(1.10, 0.62, 0.26), vec3(0.86, 0.62, 0.74), uWinter);
+        col += hGlowTint * horizonGlow * 0.72 * dayWarmth;
 
         float corona = pow(sunDot, 14.0) * 0.85 + pow(sunDot, 72.0) * 1.45;
-        vec3 coronaTint = mix(vec3(1.45, 0.90, 0.48), vec3(0.55, 0.65, 1.05), uTwilight);
+        vec3 warmCorona = mix(vec3(1.45, 0.90, 0.48), vec3(1.22, 1.12, 1.28), uWinter);
+        vec3 coronaTint = mix(warmCorona, vec3(0.55, 0.65, 1.05), uTwilight);
         col += coronaTint * corona * mix(1.0, 0.42, uTwilight);
 
         float disc = smoothstep(0.9986, 0.9996, sunDot);
-        vec3 discTint = mix(vec3(3.2, 2.3, 1.35), vec3(1.5, 1.65, 2.2), uTwilight);
+        vec3 warmDisc = mix(vec3(3.2, 2.3, 1.35), vec3(2.4, 2.35, 2.55), uWinter);
+        vec3 discTint = mix(warmDisc, vec3(1.5, 1.65, 2.2), uTwilight);
         col += discTint * disc;
 
         // Soft twinkling twilight stars in upper sky dome
@@ -357,6 +423,8 @@ function createVolumetricGodRays(sunDir) {
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geo.setIndex(idx);
     geo.computeVertexNormals();
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
     return geo;
   };
 
@@ -454,6 +522,8 @@ function createValleyMistLayers() {
 
   const planeGeo = new THREE.PlaneGeometry(340, 340, 1, 1);
   planeGeo.rotateX(-Math.PI / 2);
+  planeGeo.computeBoundingBox();
+  planeGeo.computeBoundingSphere();
 
   for (const yLevel of [-19.5, -14.8]) {
     const layer = new THREE.Mesh(planeGeo, mistMat);
@@ -517,6 +587,9 @@ function createCanyonDustParticles() {
 
   const points = new THREE.Points(geo, mat);
   points.name = 'CanyonDustMotes';
+  geo.computeBoundingSphere();
+  if (geo.boundingSphere) geo.boundingSphere.radius += 3.0;
+  points.frustumCulled = true;
   return { points, mat };
 }
 
@@ -613,7 +686,7 @@ function createVolumetricClouds(sunDir) {
   const totalPuffs = clusterCount * puffsPerCluster;
   const cloudInst = new THREE.InstancedMesh(geo, cloudMat, totalPuffs);
   cloudInst.name = 'VolumetricClouds';
-  cloudInst.frustumCulled = false;
+  cloudInst.frustumCulled = true;
 
   const dummy = new THREE.Object3D();
   let seed = 19.37;
@@ -650,6 +723,11 @@ function createVolumetricClouds(sunDir) {
     }
   }
   cloudInst.instanceMatrix.needsUpdate = true;
+  cloudInst.computeBoundingBox();
+  cloudInst.computeBoundingSphere();
+  if (cloudInst.boundingSphere) {
+    cloudInst.boundingSphere.radius += 28.0; // Cover shader Y drift & cluster puff extents
+  }
 
   return { cloudInst, cloudMat };
 }
@@ -657,8 +735,9 @@ function createVolumetricClouds(sunDir) {
 /**
  * Sets up Exterior Atmosphere + 360s Slow Peaceful Time-of-Day Cycle starting at phase 0 (Golden Sunset).
  */
-export function createExteriorAtmosphere(scene) {
+export function createExteriorAtmosphere(scene, { seasonTimeOffset = 0.0 } = {}) {
   const sunDir = WORLD_CONFIG.sunDirection.clone().normalize();
+  let defaultSeasonOffset = Number.isFinite(seasonTimeOffset) ? seasonTimeOffset : 0.0;
 
   scene.background = new THREE.Color(0x281b2d);
   scene.fog = new THREE.FogExp2(WORLD_CONFIG.fogColorHex, WORLD_CONFIG.exteriorFogDensity);
@@ -702,6 +781,8 @@ export function createExteriorAtmosphere(scene) {
 
   const dayState = {
     dayPhase: 0.0,
+    seasonWinter: 0.0,
+    seasonSeconds: 0.0,
     twilightFactor: 0.0,
     starVisibility: 0.0,
     sunDir: sunDir.clone(),
@@ -713,7 +794,22 @@ export function createExteriorAtmosphere(scene) {
     skyHorizon: DAY_KEYFRAMES[0].horizon.clone()
   };
 
-  function sampleDayCycle(elapsedTime) {
+  const wValleyTmp = new THREE.Color();
+  const wCloudLitTmp = new THREE.Color();
+  const wCloudMidTmp = new THREE.Color();
+  const wCloudShadowTmp = new THREE.Color();
+  const wSunColTmp = new THREE.Color();
+  const wHemiSkyTmp = new THREE.Color();
+  const wHemiGndTmp = new THREE.Color();
+  const wBounceColTmp = new THREE.Color();
+  const wZenithTmp = new THREE.Color();
+  const wMidTmp = new THREE.Color();
+  const wHorizonTmp = new THREE.Color();
+  const wFogColTmp = new THREE.Color();
+  const wRayColTmp = new THREE.Color();
+  const wSunShaderTmp = new THREE.Vector3();
+
+  function sampleDayCycle(elapsedTime, activeSeasonOffset = defaultSeasonOffset) {
     const phase = ((elapsedTime % WORLD_CONFIG.dayCycleSeconds) / WORLD_CONFIG.dayCycleSeconds + 1.0) % 1.0;
     const scaled = phase * DAY_KEYFRAMES.length;
     const i0 = Math.floor(scaled) % DAY_KEYFRAMES.length;
@@ -722,6 +818,12 @@ export function createExteriorAtmosphere(scene) {
 
     const k0 = DAY_KEYFRAMES[i0];
     const k1 = DAY_KEYFRAMES[i1];
+
+    const seasonElapsed = elapsedTime + activeSeasonOffset;
+    const seasonMod = ((seasonElapsed % SEASON_CYCLE_SECONDS) + SEASON_CYCLE_SECONDS) % SEASON_CYCLE_SECONDS;
+    const w = computeSeasonWinter(seasonElapsed);
+    dayState.seasonWinter = w;
+    dayState.seasonSeconds = seasonMod;
 
     dayState.dayPhase = phase;
     dayState.twilightFactor = k0.twilightFactor + (k1.twilightFactor - k0.twilightFactor) * t;
@@ -735,20 +837,75 @@ export function createExteriorAtmosphere(scene) {
     dayState.skyMid.lerpColors(k0.mid, k1.mid, t);
     dayState.skyHorizon.lerpColors(k0.horizon, k1.horizon, t);
 
+    wValleyTmp.lerpColors(k0.valley, k1.valley, t);
+    wCloudLitTmp.lerpColors(k0.cloudLit, k1.cloudLit, t);
+    wCloudMidTmp.lerpColors(k0.cloudMid, k1.cloudMid, t);
+    wCloudShadowTmp.lerpColors(k0.cloudShadow, k1.cloudShadow, t);
+    wSunColTmp.lerpColors(k0.sunColor, k1.sunColor, t);
+    let sunInt = k0.sunIntensity + (k1.sunIntensity - k0.sunIntensity) * t;
+    wHemiSkyTmp.lerpColors(k0.hemiSky, k1.hemiSky, t);
+    wHemiGndTmp.lerpColors(k0.hemiGround, k1.hemiGround, t);
+    let hemiInt = k0.hemiIntensity + (k1.hemiIntensity - k0.hemiIntensity) * t;
+    wBounceColTmp.lerpColors(k0.bounceColor, k1.bounceColor, t);
+    let bounceInt = k0.bounceIntensity + (k1.bounceIntensity - k0.bounceIntensity) * t;
+    wRayColTmp.copy(wSunColTmp);
+
+    if (w > 0.0001) {
+      const tw = dayState.twilightFactor;
+      const wpDay = WINTER_DAY_PALETTE;
+      const wpNight = WINTER_NIGHT_PALETTE;
+
+      wZenithTmp.lerpColors(wpDay.zenith, wpNight.zenith, tw);
+      wMidTmp.lerpColors(wpDay.mid, wpNight.mid, tw);
+      wHorizonTmp.lerpColors(wpDay.horizon, wpNight.horizon, tw);
+      wFogColTmp.lerpColors(wpDay.fogColor, wpNight.fogColor, tw);
+
+      dayState.skyZenith.lerp(wZenithTmp, w);
+      dayState.skyMid.lerp(wMidTmp, w);
+      dayState.skyHorizon.lerp(wHorizonTmp, w);
+      dayState.fogColor.lerp(wFogColTmp, w);
+
+      const wFogDensity = wpDay.fogDensity + (wpNight.fogDensity - wpDay.fogDensity) * tw;
+      dayState.fogDensity = dayState.fogDensity + (wFogDensity - dayState.fogDensity) * w;
+
+      wValleyTmp.lerp(wFogColTmp.copy(wpDay.valley).lerp(wpNight.valley, tw), w);
+      wSunShaderTmp.lerpVectors(wpDay.sunShaderColor, wpNight.sunShaderColor, tw);
+      dayState.sunShaderColor.lerp(wSunShaderTmp, w);
+
+      wCloudLitTmp.lerp(wFogColTmp.copy(wpDay.cloudLit).lerp(wpNight.cloudLit, tw), w);
+      wCloudMidTmp.lerp(wFogColTmp.copy(wpDay.cloudMid).lerp(wpNight.cloudMid, tw), w);
+      wCloudShadowTmp.lerp(wFogColTmp.copy(wpDay.cloudShadow).lerp(wpNight.cloudShadow, tw), w);
+
+      wSunColTmp.lerp(wFogColTmp.copy(wpDay.sunColor).lerp(wpNight.sunColor, tw), w);
+      sunInt = sunInt * (1.0 - w * 0.14);
+
+      wHemiSkyTmp.lerp(wFogColTmp.copy(wpDay.hemiSky).lerp(wpNight.hemiSky, tw), w);
+      wHemiGndTmp.lerp(wFogColTmp.copy(wpDay.hemiGround).lerp(wpNight.hemiGround, tw), w);
+      const wHemiInt = wpDay.hemiIntensity + (wpNight.hemiIntensity - wpDay.hemiIntensity) * tw;
+      hemiInt = hemiInt + (wHemiInt - hemiInt) * w;
+
+      wBounceColTmp.lerp(wFogColTmp.copy(wpDay.bounceColor).lerp(wpNight.bounceColor, tw), w);
+      const wBounceInt = wpDay.bounceIntensity + (wpNight.bounceIntensity - wpDay.bounceIntensity) * tw;
+      bounceInt = bounceInt + (wBounceInt - bounceInt) * w;
+
+      wRayColTmp.lerp(wFogColTmp.copy(wpDay.rayColor).lerp(wpNight.rayColor, tw), w);
+    }
+
     // Sky & Cloud uniforms
     skyMat.uniforms.uSunDir.value.copy(dayState.sunDir);
     skyMat.uniforms.uZenithCol.value.copy(dayState.skyZenith);
     skyMat.uniforms.uMidCol.value.copy(dayState.skyMid);
     skyMat.uniforms.uHorizonCol.value.copy(dayState.skyHorizon);
-    skyMat.uniforms.uValleyCol.value.lerpColors(k0.valley, k1.valley, t);
+    skyMat.uniforms.uValleyCol.value.copy(wValleyTmp);
     skyMat.uniforms.uStarVisibility.value = dayState.starVisibility;
     skyMat.uniforms.uTwilight.value = dayState.twilightFactor;
+    skyMat.uniforms.uWinter.value = w;
 
     cloudMat.uniforms.uSunDir.value.copy(dayState.sunDir);
     cloudMat.uniforms.uHorizonCol.value.copy(dayState.fogColor);
-    cloudMat.uniforms.uCloudLit.value.lerpColors(k0.cloudLit, k1.cloudLit, t);
-    cloudMat.uniforms.uCloudMid.value.lerpColors(k0.cloudMid, k1.cloudMid, t);
-    cloudMat.uniforms.uCloudShadow.value.lerpColors(k0.cloudShadow, k1.cloudShadow, t);
+    cloudMat.uniforms.uCloudLit.value.copy(wCloudLitTmp);
+    cloudMat.uniforms.uCloudMid.value.copy(wCloudMidTmp);
+    cloudMat.uniforms.uCloudShadow.value.copy(wCloudShadowTmp);
 
     // Scene Fog & Lights
     scene.fog.color.copy(dayState.fogColor);
@@ -758,21 +915,24 @@ export function createExteriorAtmosphere(scene) {
     }
 
     sunLight.position.copy(dayState.sunDir).multiplyScalar(115);
-    sunLight.color.lerpColors(k0.sunColor, k1.sunColor, t);
-    sunLight.intensity = k0.sunIntensity + (k1.sunIntensity - k0.sunIntensity) * t;
+    sunLight.color.copy(wSunColTmp);
+    sunLight.intensity = sunInt;
 
-    canyonHemi.color.lerpColors(k0.hemiSky, k1.hemiSky, t);
-    canyonHemi.groundColor.lerpColors(k0.hemiGround, k1.hemiGround, t);
-    canyonHemi.intensity = k0.hemiIntensity + (k1.hemiIntensity - k0.hemiIntensity) * t;
+    canyonHemi.color.copy(wHemiSkyTmp);
+    canyonHemi.groundColor.copy(wHemiGndTmp);
+    canyonHemi.intensity = hemiInt;
 
-    canyonBounce.color.lerpColors(k0.bounceColor, k1.bounceColor, t);
-    canyonBounce.intensity = k0.bounceIntensity + (k1.bounceIntensity - k0.bounceIntensity) * t;
+    canyonBounce.color.copy(wBounceColTmp);
+    canyonBounce.intensity = bounceInt;
 
-    shaftMat.uniforms.uColor.value.lerpColors(k0.sunColor, k1.sunColor, t);
-    shaftMat.uniforms.uAlphaScale.value = k0.godRayAlpha + (k1.godRayAlpha - k0.godRayAlpha) * t;
+    shaftMat.uniforms.uColor.value.copy(wRayColTmp);
+    shaftMat.uniforms.uAlphaScale.value = (k0.godRayAlpha + (k1.godRayAlpha - k0.godRayAlpha) * t) * (1.0 - w * 0.12);
     mistMat.uniforms.uColor.value.copy(dayState.fogColor);
-    dustMat.uniforms.uColor.value.lerpColors(k0.sunColor, k1.sunColor, t);
+    dustMat.uniforms.uColor.value.copy(wRayColTmp);
+    dustPoints.visible = isExteriorDustVisible && w < 0.85;
   }
+
+  let isExteriorDustVisible = true;
 
   return {
     sunLight,
@@ -783,9 +943,13 @@ export function createExteriorAtmosphere(scene) {
     godRayGroup,
     valleyMistGroup,
     dustPoints,
+    setSeasonTimeOffset(offsetSec) {
+      if (Number.isFinite(offsetSec)) defaultSeasonOffset = offsetSec;
+    },
     getDayState: () => dayState,
-    update(elapsedTime, isExterior = true) {
-      sampleDayCycle(elapsedTime);
+    update(elapsedTime, isExterior = true, overrideSeasonOffset = null) {
+      isExteriorDustVisible = isExterior;
+      sampleDayCycle(elapsedTime, overrideSeasonOffset !== null ? overrideSeasonOffset : defaultSeasonOffset);
       skyMat.uniforms.uTime.value = elapsedTime;
       cloudMat.uniforms.uTime.value = elapsedTime;
       cloudInst.rotation.y = elapsedTime * 0.0042;

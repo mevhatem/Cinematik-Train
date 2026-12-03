@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { scaleWorldStoneUVs } from './KanyonVeViyaduk.js';
+import { attachSnowAndWindowLight, scaleWorldStoneUVs } from './KanyonVeViyaduk.js';
 
 export const STATION_NAMES = [
   'KANYON GEÇİDİ',
@@ -75,7 +75,7 @@ function createChaletTimberTexture() {
  * - Detailed Alpine timber chalet with warm glowing mullioned windows (track + gable ends),
  *   open timber veranda with carved knee braces & hanging brass lantern, and dual station nameplates
  */
-export function buildStationAssembly(stationName, stationIndex, { stoneMat, stoneTrimMat, brassMat, mahoganyMat }) {
+export function buildStationAssembly(stationName, stationIndex, { stoneMat, stoneTrimMat, brassMat, mahoganyMat, snowUniforms = null }) {
   const group = new THREE.Group();
   group.name = `MountainStation_${stationIndex}`;
 
@@ -481,6 +481,13 @@ export function buildStationAssembly(stationName, stationIndex, { stoneMat, ston
   });
   chaletRoofGeo.translate(0, 0, -6.1);
   const chaletRoofMat = new THREE.MeshStandardMaterial({ color: 0x261a16, roughness: 0.85 });
+  if (snowUniforms) {
+    attachSnowAndWindowLight(chaletRoofMat, snowUniforms, {
+      snowThreshold: 0.25,
+      snowStrength: 1.0,
+      includeWindowGlow: false
+    });
+  }
   const chaletRoof = new THREE.Mesh(chaletRoofGeo, chaletRoofMat);
   chaletRoof.castShadow = true;
   shelterGroup.add(chaletRoof);
@@ -730,7 +737,13 @@ export function createStationSystem({ onHudUpdate, onBoardingComplete } = {}) {
   }
 
   function unregisterStation(chunkIndex) {
-    stations.delete(chunkIndex);
+    const st = stations.get(chunkIndex);
+    if (st) {
+      if (Array.isArray(st.passengers)) st.passengers.length = 0;
+      if (Array.isArray(st.lanternLights)) st.lanternLights.length = 0;
+      st.group = null;
+      stations.delete(chunkIndex);
+    }
   }
 
   function update(dt, distanceMeters, speedKmh) {

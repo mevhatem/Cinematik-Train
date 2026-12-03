@@ -378,10 +378,210 @@ export function scaleWorldStoneUVs(geometry, scale = 0.28) {
   return geometry;
 }
 
+const TRAIN_WINDOW_LIGHT_GLSL = /* glsl */ `
+  float computeTrainWindowLight(vec3 worldPos, vec3 trackCurve) {
+    float z = worldPos.z;
+    if (z < -22.0 || z > 49.0) return 0.0;
+    float centerX = z * (trackCurve.x + 0.5 * trackCurve.y * z);
+    float dTrack = abs(worldPos.x - centerX);
+    float latFade = clamp(1.0 - smoothstep(2.2, 8.8, dTrack), 0.0, 1.0);
+    float sideMask = smoothstep(1.10, 2.20, dTrack) * pow(latFade, 1.65);
+    if (sideMask <= 0.001) return 0.0;
+
+    float vertMask = smoothstep(-2.45, -1.30, worldPos.y) * (1.0 - smoothstep(0.55, 2.25, worldPos.y));
+    if (vertMask <= 0.001) return 0.0;
+
+    float cHero = smoothstep(-6.4, -4.6, z) * (1.0 - smoothstep(4.6, 6.4, z));
+    float c1    = smoothstep(7.4, 9.2, z) * (1.0 - smoothstep(18.4, 20.2, z));
+    float c2    = smoothstep(21.2, 23.0, z) * (1.0 - smoothstep(32.2, 34.0, z));
+    float c3    = smoothstep(35.0, 36.8, z) * (1.0 - smoothstep(46.0, 47.8, z));
+    float locoCab = smoothstep(-19.5, -17.0, z) * (1.0 - smoothstep(-14.5, -12.5, z)) * 0.55;
+
+    float bayPulse = 0.82 + 0.18 * pow(cos(z * 1.3089969), 2.0);
+    float coachMask = max(max(cHero, c1), max(c2, c3)) * bayPulse + locoCab;
+    return sideMask * vertMask * coachMask;
+  }
+`;
+
+/**
+ * Attaches thick procedural bumped snow accumulation + warm train window snow reflections
+ * onto any Three.js MeshStandardMaterial (instanced or non-instanced) without extra PointLights.
+ */
+export function attachSnowAndWindowLight(
+  mat,
+  sharedUniforms,
+  {
+    snowThreshold = 0.34,
+    snowStrength = 1.0,
+    windowLightScale = 1.0,
+    worldTrackLocked = true,
+    includeWindowGlow = true,
+    buryWithWinter = false
+  } = {}
+) {
+  if (!mat) return mat;
+  const baseCacheKey = mat.customProgramCacheKey ? mat.customProgramCacheKey() : '';
+  mat.customProgramCacheKey = () =>
+    `${baseCacheKey}_snow2_${snowThreshold.toFixed(2)}_${snowStrength.toFixed(2)}_${includeWindowGlow ? 1 : 0}_${worldTrackLocked ? 1 : 0}_${buryWithWinter ? 1 : 0}`;
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSnowWinter = sharedUniforms.uWinter;
+    shader.uniforms.uSnowTime = sharedUniforms.uTime;
+    shader.uniforms.uSnowWorldX = sharedUniforms.uWorldXOffset;
+    shader.uniforms.uSnowWorldZ = sharedUniforms.uWorldZOffset;
+    shader.uniforms.uSnowTrackCurve = sharedUniforms.uTrackCurveParams;
+
+    shader.vertexShader =
+      `
+      uniform float uSnowWinter;
+      varying vec3 vSnowWorldPos;
+      varying vec3 vSnowLocalPos;
+      varying vec3 vSnowWorldNormal;
+      ` + shader.vertexShader;
+
+    if (buryWithWinter) {
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `
+        #include <begin_vertex>
+        float floraBury = smoothstep(0.16, 0.70, uSnowWinter);
+        transformed.y *= mix(1.0, 0.12, floraBury);
+        transformed.y -= 0.48 * floraBury;
+        `
+      );
+    }
+
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <project_vertex>',
+      `
+      #include <project_vertex>
+      vSnowLocalPos = transformed;
+      vec4 snowWp = vec4(transformed, 1.0);
+      #ifdef USE_INSTANCING
+        snowWp = instanceMatrix * snowWp;
+      #endif
+      snowWp = modelMatrix * snowWp;
+      vSnowWorldPos = snowWp.xyz;
+
+      vec3 snowWn = objectNormal;
+      #ifdef USE_INSTANCING
+        snowWn = mat3(instanceMatrix) * snowWn;
+      #endif
+      vSnowWorldNormal = normalize(mat3(modelMatrix) * snowWn);
+      `
+    );
+
+    shader.fragmentShader =
+      `
+      uniform float uSnowWinter;
+      uniform float uSnowTime;
+      uniform float uSnowWorldX;
+      uniform float uSnowWorldZ;
+      uniform vec3 uSnowTrackCurve;
+      varying vec3 vSnowWorldPos;
+      varying vec3 vSnowLocalPos;
+      varying vec3 vSnowWorldNormal;
+
+      float snowHash3(vec3 p) {
+        p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
+        p *= 17.0;
+        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+      }
+      float snowNoise3(vec3 x) {
+        vec3 i = floor(x);
+        vec3 f = fract(x);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mix(snowHash3(i + vec3(0,0,0)), snowHash3(i + vec3(1,0,0)), f.x),
+              mix(snowHash3(i + vec3(0,1,0)), snowHash3(i + vec3(1,1,0)), f.x), f.y),
+          mix(mix(snowHash3(i + vec3(0,0,1)), snowHash3(i + vec3(1,0,1)), f.x),
+              mix(snowHash3(i + vec3(0,1,1)), snowHash3(i + vec3(1,1,1)), f.x), f.y),
+          f.z
+        );
+      }
+      float snowFbm3(vec3 p) {
+        float v = 0.0;
+        float a = 0.5;
+        for (int i = 0; i < 3; i++) {
+          v += a * snowNoise3(p);
+          p *= 2.04;
+          a *= 0.5;
+        }
+        return v;
+      }
+      ${includeWindowGlow ? TRAIN_WINDOW_LIGHT_GLSL : ''}
+      ` + shader.fragmentShader;
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <roughnessmap_fragment>',
+      `
+      #include <roughnessmap_fragment>
+      float dynSnowMask = 0.0;
+      float snowDriftBreakup = 0.5;
+      vec3 snowSamplePos = ${
+        worldTrackLocked
+          ? 'vec3(vSnowWorldPos.x + uSnowWorldX, vSnowWorldPos.y, vSnowWorldPos.z - uSnowWorldZ)'
+          : 'vSnowLocalPos'
+      };
+      vec3 swN = normalize(vSnowWorldNormal);
+      if (uSnowWinter > 0.005) {
+        float driftA = snowFbm3(snowSamplePos * 0.24);
+        float driftB = snowFbm3(snowSamplePos * 1.15 + vec3(3.1, 0.7, 7.4));
+        snowDriftBreakup = driftA;
+        float snowBias = (driftA - 0.42) * 0.34 + (driftB - 0.5) * 0.14;
+        float upSlope = smoothstep(${snowThreshold.toFixed(3)} - 0.18, ${snowThreshold.toFixed(3)} + 0.28, swN.y + snowBias);
+        float winterRamp = smoothstep(0.02, 0.86, uSnowWinter * 1.15 + (driftA - 0.45) * 0.28);
+        dynSnowMask = clamp(upSlope * winterRamp * ${snowStrength.toFixed(3)}, 0.0, 1.0);
+
+        vec3 snowCrest = vec3(0.92, 0.95, 1.00);
+        vec3 snowHollow = vec3(0.68, 0.78, 0.94);
+        vec3 snowCol = mix(snowHollow, snowCrest, smoothstep(0.25, 0.78, driftB));
+        ${
+          buryWithWinter
+            ? `
+        float frostFade = smoothstep(0.14, 0.62, uSnowWinter);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.76, 0.82, 0.90), frostFade * 0.85);
+        `
+            : ''
+        }
+        diffuseColor.rgb = mix(diffuseColor.rgb, snowCol, dynSnowMask);
+        roughnessFactor = mix(roughnessFactor, mix(0.62, 0.42, driftB), dynSnowMask * 0.85);
+      }
+      `
+    );
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `
+      #include <emissivemap_fragment>
+      if (dynSnowMask > 0.01) {
+        float iceSparkle = pow(snowNoise3(snowSamplePos * 6.5 + vec3(0.0, uSnowTime * 0.04, 0.0)), 8.0);
+        totalEmissiveRadiance += vec3(0.08, 0.13, 0.24) * dynSnowMask * 0.36;
+        totalEmissiveRadiance += vec3(0.85, 0.92, 1.0) * iceSparkle * dynSnowMask * 0.45;
+      }
+      ${
+        includeWindowGlow
+          ? `
+      float winSpill = computeTrainWindowLight(vSnowWorldPos, uSnowTrackCurve);
+      if (winSpill > 0.001) {
+        float upBias = clamp(swN.y * 0.90 + 0.14, 0.0, 1.0);
+        float softBreakup = 0.78 + 0.35 * snowDriftBreakup;
+        float winSnowBoost = mix(0.04, 1.18, dynSnowMask * smoothstep(0.05, 0.70, uSnowWinter));
+        totalEmissiveRadiance += vec3(1.48, 0.86, 0.26) * winSpill * upBias * softBreakup * winSnowBoost * ${windowLightScale.toFixed(3)};
+      }
+      `
+          : ''
+      }
+      `
+    );
+  };
+  mat.needsUpdate = true;
+  return mat;
+}
+
 /**
  * Shared Custom GLSL Triplanar / World-Space Multi-Biome Terrain ShaderMaterial.
- * Uses (vWorldPos - vec3(0,0,uWorldZOffset)) so strata & meadow patches stay locked during floating-origin scroll.
- * Blends seamlessly across Canyon (x), Flowery Green Valley (y), and Alpine Town (z) via vertex attribute aBiome.
+ * Supports Canyon, Plains, Riverside, Plateau/Woodland, Town + Thick Procedural Snow + Train Window Reflections.
  */
 export function createStratifiedRockMaterial() {
   return new THREE.ShaderMaterial({
@@ -392,15 +592,20 @@ export function createStratifiedRockMaterial() {
       uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity },
       uRiverY: { value: WORLD_CONFIG.riverY },
       uTwilight: { value: 0.0 },
+      uWinter: { value: 0.0 },
+      uTime: { value: 0.0 },
       uWorldXOffset: { value: 0.0 },
-      uWorldZOffset: { value: 0.0 }
+      uWorldZOffset: { value: 0.0 },
+      uTrackCurveParams: { value: new THREE.Vector3(0, 0, 0) }
     },
     vertexShader: /* glsl */ `
       attribute vec3 aBiome;
+      attribute vec2 aSubBiome;
       varying vec3 vWorldPos;
       varying vec3 vTrackPos;
       varying vec3 vWorldNormal;
       varying vec3 vBiome;
+      varying vec2 vSubBiome;
       varying float vFogDepth;
       uniform float uWorldXOffset;
       uniform float uWorldZOffset;
@@ -410,6 +615,7 @@ export function createStratifiedRockMaterial() {
         vTrackPos = vec3(wp.x + uWorldXOffset, wp.y, wp.z - uWorldZOffset);
         vWorldNormal = normalize(mat3(modelMatrix) * normal);
         vBiome = aBiome;
+        vSubBiome = aSubBiome;
         vec4 mvPos = viewMatrix * wp;
         vFogDepth = -mvPos.z;
         gl_Position = projectionMatrix * mvPos;
@@ -422,11 +628,15 @@ export function createStratifiedRockMaterial() {
       uniform float uFogDensity;
       uniform float uRiverY;
       uniform float uTwilight;
+      uniform float uWinter;
+      uniform float uTime;
+      uniform vec3 uTrackCurveParams;
 
       varying vec3 vWorldPos;
       varying vec3 vTrackPos;
       varying vec3 vWorldNormal;
       varying vec3 vBiome;
+      varying vec2 vSubBiome;
       varying float vFogDepth;
 
       float hash3(vec3 p) {
@@ -456,6 +666,7 @@ export function createStratifiedRockMaterial() {
         }
         return v;
       }
+      ${TRAIN_WINDOW_LIGHT_GLSL}
 
       void main() {
         vec3 Nbase = normalize(vWorldNormal);
@@ -464,6 +675,8 @@ export function createStratifiedRockMaterial() {
 
         float bSum = vBiome.x + vBiome.y + vBiome.z;
         vec3 bw = bSum > 0.01 ? vBiome / bSum : vec3(1.0, 0.0, 0.0);
+        float wPlains = clamp(vSubBiome.x, 0.0, 1.0);
+        float wRiverFlat = clamp(vSubBiome.y, 0.0, 1.0);
 
         // Triplanar 3D rock fracture & sedimentary strata in track coordinates
         float nMacro = fbm3(vTrackPos * 0.055);
@@ -480,6 +693,19 @@ export function createStratifiedRockMaterial() {
 
         vec3 Nrock = normalize(Nbase - (rockGrad - Nbase * dot(Nbase, rockGrad)) * 0.85);
         vec3 Ngrass = normalize(Nbase - (microGrad - Nbase * dot(Nbase, microGrad)) * 0.26);
+
+        // Anisotropic wind-swept sastrugi drift relief on snowy ground & plains
+        float sastrugi1 = sin(vTrackPos.x * 0.34 + vTrackPos.z * 0.15 + nMacro * 4.2);
+        float sastrugi2 = fbm3(vTrackPos * vec3(0.24, 0.16, 0.10));
+        float dEps = 0.09;
+        float s1x = sin((vTrackPos.x + dEps) * 0.34 + vTrackPos.z * 0.15 + nMacro * 4.2);
+        float s1z = sin(vTrackPos.x * 0.34 + (vTrackPos.z + dEps) * 0.15 + nMacro * 4.2);
+        float s2x = fbm3((vTrackPos + vec3(dEps, 0.0, 0.0)) * vec3(0.24, 0.16, 0.10));
+        float s2z = fbm3((vTrackPos + vec3(0.0, 0.0, dEps)) * vec3(0.24, 0.16, 0.10));
+        vec3 sastrugiGrad = vec3((s1x - sastrugi1) * 0.32 + (s2x - sastrugi2) * 1.45, 0.0, (s1z - sastrugi1) * 0.32 + (s2z - sastrugi2) * 1.45) / dEps;
+        vec3 snowRelGrad = microGrad * 0.42 + sastrugiGrad * 0.58;
+        vec3 Nsnow = normalize(Nbase - (snowRelGrad - Nbase * dot(Nbase, snowRelGrad)) * 0.36);
+
         float softMix = clamp(bw.y * 0.88 + bw.z * 0.62, 0.0, 1.0);
         vec3 N = normalize(mix(Nrock, Ngrass, softMix * smoothstep(0.35, 0.72, Nbase.y)));
 
@@ -502,15 +728,19 @@ export function createStratifiedRockMaterial() {
         float flatSlope = smoothstep(0.52, 0.88, Nrock.y);
         canyonCol = mix(canyonCol * 0.88, buffSand * 0.72, flatSlope * 0.42);
 
-        // 2) Cicekli Yesil Vadi: Rich deep emerald & sunlit alpine meadow green (stays lush green under golden-hour sun)
+        // 2) Green Meadows + Open Plains + Riverside Floodplains
         vec3 deepPineMoss  = vec3(0.024, 0.245, 0.038);
         vec3 sunlitMeadow  = vec3(0.068, 0.445, 0.058);
         vec3 goldenMeadow  = vec3(0.115, 0.540, 0.082);
+        vec3 plainsSteppe  = mix(vec3(0.165, 0.340, 0.072), vec3(0.360, 0.380, 0.105), smoothstep(0.28, 0.78, nMicro));
+        vec3 riverSiltCol  = mix(vec3(0.22, 0.20, 0.16), vec3(0.13, 0.28, 0.09), smoothstep(uRiverY + 0.6, uRiverY + 4.8, vTrackPos.y));
         vec3 alpineOutcrop = vec3(0.155, 0.175, 0.120);
 
         float meadowPatch = smoothstep(0.24, 0.76, nMacro);
         vec3 valleyGrass = mix(deepPineMoss, sunlitMeadow, meadowPatch);
         valleyGrass = mix(valleyGrass, goldenMeadow, smoothstep(0.40, 0.85, nMicro) * 0.52);
+        valleyGrass = mix(valleyGrass, plainsSteppe, wPlains * 0.78);
+        valleyGrass = mix(valleyGrass, riverSiltCol, wRiverFlat * (1.0 - smoothstep(uRiverY + 2.0, uRiverY + 9.5, vTrackPos.y)));
         float valleySteep = 1.0 - smoothstep(0.24, 0.52, Nbase.y);
         vec3 valleyCol = mix(valleyGrass, alpineOutcrop, valleySteep * 0.72);
 
@@ -525,6 +755,23 @@ export function createStratifiedRockMaterial() {
         float wetBand = 1.0 - smoothstep(uRiverY - 0.4, uRiverY + 2.2, vTrackPos.y);
         rockCol *= mix(1.0, 0.28, wetBand);
 
+        // 4) Thick Procedural Bumped Winter Snow Blanket (organic strata ledge clinging, zero grid zigzags!)
+        float snowMask = 0.0;
+        if (uWinter > 0.005) {
+          float snowDrift1 = fbm3(vTrackPos * vec3(0.065, 0.035, 0.065));
+          float snowDrift2 = fbm3(vTrackPos * 0.44 + vec3(5.2, 1.3, 8.7));
+          float aboveWater = smoothstep(uRiverY + 0.15, uRiverY + 2.4, vTrackPos.y);
+          float cliffUp = mix(Nbase.y, Nrock.y, 0.78);
+          float driftOffset = (snowDrift1 - 0.44) * 0.48 + (snowDrift2 - 0.5) * 0.26 + (nMicro - 0.5) * 0.22 + strataRidge * 0.10;
+          float slopeMask = smoothstep(0.24, 0.68, cliffUp + driftOffset);
+          float winterEnv = smoothstep(0.02, 0.88, uWinter * 1.18 + (snowDrift1 - 0.44) * 0.35);
+          snowMask = clamp(slopeMask * winterEnv * aboveWater, 0.0, 1.0);
+
+          vec3 snowLitTone = mix(vec3(0.84, 0.90, 0.99), vec3(0.96, 0.98, 1.00), smoothstep(0.22, 0.80, snowDrift2));
+          rockCol = mix(rockCol, snowLitTone, snowMask);
+          N = normalize(mix(N, Nsnow, snowMask * 0.85));
+        }
+
         float NdotL = max(dot(N, L), 0.0);
         float canyonBounce = max(dot(N, vec3(0.65, 0.35, 0.65)), 0.0);
         float rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * max(dot(L, -V) * 0.5 + 0.5, 0.0);
@@ -537,10 +784,33 @@ export function createStratifiedRockMaterial() {
         vec3 grassAmb = mix(vec3(0.06, 0.24, 0.08), vec3(0.08, 0.22, 0.20), uTwilight);
         skyAmbient = mix(skyAmbient, grassAmb, greenFactor * 0.55);
 
+        // Cool icy-blue sky shadow scatter inside winter snowdrifts
+        vec3 snowShadowTint = mix(vec3(0.24, 0.32, 0.52), vec3(0.16, 0.22, 0.40), uTwilight);
+        skyAmbient = mix(skyAmbient, snowShadowTint, snowMask * 0.82);
+
         vec3 bounceTint = mix(vec3(0.22, 0.095, 0.045), vec3(0.10, 0.12, 0.24), uTwilight);
-        vec3 lit = rockCol * (skyAmbient * 0.85 + bounceTint * canyonBounce * 0.55 + sunColor * NdotL * 1.25);
+        bounceTint = mix(bounceTint, vec3(0.16, 0.22, 0.36), snowMask * 0.75);
+        vec3 lit = rockCol * (skyAmbient * 0.88 + bounceTint * canyonBounce * 0.55 + sunColor * NdotL * 1.25);
+
         vec3 rimTint = mix(vec3(0.95, 0.46, 0.15), vec3(0.45, 0.58, 0.95), uTwilight);
+        rimTint = mix(rimTint, vec3(0.80, 0.86, 1.02), snowMask * 0.7);
         lit += rimTint * rim * 0.24;
+
+        // Ice-crystal micro-glint sparkles on sunlit winter snow
+        if (snowMask > 0.08) {
+          float glintCell = pow(noise3(vTrackPos * 5.8 + vec3(0.0, uTime * 0.04, 0.0)), 10.0);
+          float specCrystal = pow(max(dot(reflect(-V, N), L), 0.0), 28.0);
+          lit += vec3(0.95, 0.98, 1.05) * (glintCell * 0.55 + specCrystal * 0.28) * snowMask * (0.25 + 0.75 * NdotL);
+        }
+
+        // Warm amber/gold train window-array light spilling softly onto snow beside the consist
+        float winSpill = computeTrainWindowLight(vWorldPos, uTrackCurveParams);
+        if (winSpill > 0.001) {
+          float upBias = clamp(Nbase.y * 0.85 + 0.18, 0.0, 1.0);
+          float driftSoft = 0.78 + 0.34 * nMacro;
+          float winWinterScale = mix(0.04, 1.18, snowMask * smoothstep(0.05, 0.70, uWinter));
+          lit += vec3(1.52, 0.90, 0.30) * winSpill * upBias * driftSoft * winWinterScale;
+        }
 
         float valleyMist = (1.0 - smoothstep(uRiverY - 1.0, uRiverY + 14.0, vTrackPos.y)) * 0.42;
         lit = mix(lit, uFogColor * 0.92, valleyMist);
@@ -593,6 +863,7 @@ export function createRiverWaterMaterial() {
       uSkyRose: { value: new THREE.Color(0.66, 0.32, 0.38) },
       uSkyZenith: { value: new THREE.Color(0.12, 0.14, 0.32) },
       uTwilight: { value: 0.0 },
+      uWinter: { value: 0.0 },
       uWorldXOffset: { value: 0.0 },
       uWorldZOffset: { value: 0.0 }
     },
@@ -622,6 +893,7 @@ export function createRiverWaterMaterial() {
       uniform vec3 uSkyRose;
       uniform vec3 uSkyZenith;
       uniform float uTwilight;
+      uniform float uWinter;
 
       varying vec3 vWorldPos;
       varying vec3 vTrackPos;
@@ -664,8 +936,9 @@ export function createRiverWaterMaterial() {
         float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0);
         fresnel = clamp(0.14 + 0.86 * fresnel, 0.0, 1.0);
 
-        // Calm deep teal-indigo water depths + pastel sunset/twilight/dawn sky reflection
+        // Calm deep teal-indigo water depths + sunset/winter twilight sky reflection
         vec3 deepWater = mix(vec3(0.020, 0.068, 0.115), vec3(0.014, 0.030, 0.078), uTwilight);
+        deepWater = mix(deepWater, vec3(0.016, 0.045, 0.095), uWinter * 0.85);
         vec3 skyReflect = mix(uSkyHorizon, uSkyRose, smoothstep(0.02, 0.32, R.y));
         skyReflect = mix(skyReflect, uSkyZenith, smoothstep(0.28, 0.82, R.y));
         vec3 col = mix(deepWater, skyReflect, fresnel);
@@ -673,17 +946,26 @@ export function createRiverWaterMaterial() {
         float spec = pow(max(dot(R, L), 0.0), 110.0);
         float specBroad = pow(max(dot(R, L), 0.0), 18.0);
         vec3 glintCol = mix(vec3(1.85, 1.15, 0.56), vec3(0.85, 1.05, 1.65), uTwilight);
+        glintCol = mix(glintCol, vec3(1.15, 1.28, 1.55), uWinter * 0.65);
         col += glintCol * spec * 2.1;
         col += uSkyHorizon * specBroad * 0.32;
 
-        // Soft white-gold shoreline foam ripples along shallow bank edges (vUv.x in [0..2])
+        // Shoreline foam + frosted icy winter shoreline shelf along bank edges (vUv.x in [0..2])
         float bankEdge = 1.0 - abs(vUv.x - 1.0);
         float shoreRipple = 0.5 + 0.5 * sin(wp.y * 0.55 + uTime * 1.45 + hC * 4.5);
         float foamMask = (1.0 - smoothstep(0.01, 0.22, bankEdge)) * smoothstep(0.28, 0.78, shoreRipple);
         float shallowWater = 1.0 - smoothstep(0.0, 0.34, bankEdge);
-        col = mix(col, vec3(0.06, 0.16, 0.20), shallowWater * 0.28);
+        col = mix(col, mix(vec3(0.06, 0.16, 0.20), vec3(0.18, 0.28, 0.38), uWinter), shallowWater * 0.32);
         vec3 foamCol = mix(vec3(1.02, 0.90, 0.78), vec3(0.68, 0.76, 0.96), uTwilight);
+        foamCol = mix(foamCol, vec3(0.88, 0.94, 1.02), uWinter * 0.85);
         col = mix(col, foamCol, foamMask * 0.62);
+
+        if (uWinter > 0.02) {
+          float iceBreakup = noise(wp * 0.28);
+          float iceShelf = (1.0 - smoothstep(0.02, 0.20 + iceBreakup * 0.10, bankEdge)) * smoothstep(0.15, 0.85, uWinter);
+          vec3 iceCol = mix(vec3(0.74, 0.84, 0.96), vec3(0.92, 0.96, 1.00), iceBreakup);
+          col = mix(col, iceCol, iceShelf * 0.72);
+        }
 
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
         col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));

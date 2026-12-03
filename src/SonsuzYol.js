@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORLD_CONFIG } from './DisAtmosfer.js';
 import {
+  attachSnowAndWindowLight,
   createAshlarStoneTextureSet,
   createBallastAndWoodMaterials,
   createRiverWaterMaterial,
@@ -79,20 +80,27 @@ function ridgedFbm2D(x, y, octaves = 4) {
 }
 
 /**
- * Deterministic Seeded Biome Schedule:
- * - Chunk <= 0: 'canyon' (hero opening viaduct vista)
- * - Chunk 1:    'valley' (ground-level Cicekli Yesil Vadi)
- * - Stations ('town'): rare irregular intervals of 15-30 chunks (first at Chunk 15, then +15..30)
- * - Tunnels ('tunnel'): rare irregular intervals of 7-14 chunks (first at Chunk 7, never consecutive)
- * - Remainder: organic runs of 'valley' (ground-level meadows) & 'canyon' (river-gorge stone viaducts)
+ * Deterministic Seeded Biome Schedule across 5 scenic landscape types + stations & tunnels:
+ * - Chunk <= 0: 'canyon'    (hero opening stone viaduct over deep gorge)
+ * - Chunk 1:    'riverside' (wide gentle grassy/silty river floodplains hugging the river)
+ * - Chunk 2-3:  'plains'    (wide open plains / flatlands with open horizon -> ?plains=1 spawns at 195m)
+ * - Chunk 4:    'plateau'   (flowered / grassy alpine plateaus)
+ * - Chunk 5:    'woodland'  (sparse organic pine & blossom groves)
+ * - Stations ('town'): irregular intervals of 15-30 chunks (first at Chunk 15)
+ * - Tunnels ('tunnel'): irregular intervals of 7-14 chunks (first at Chunk 7, never adjacent to station)
  */
-const scheduledBiomes = ['canyon', 'valley'];
+const scheduledBiomes = ['canyon', 'riverside', 'plains', 'plains', 'plateau', 'woodland'];
+const GROUND_BIOMES = ['plains', 'riverside', 'plateau', 'woodland'];
 const stationChunkList = [];
 let nextScheduledStation = 15;
 let stationSeqCount = 0;
 let nextScheduledTunnel = 7;
 let tunnelSeqCount = 0;
 let canyonRunLeft = 0;
+
+function isGroundBiome(biome) {
+  return biome === 'plains' || biome === 'riverside' || biome === 'plateau' || biome === 'woodland' || biome === 'valley';
+}
 
 function ensureScheduleUpTo(targetIdx) {
   while (scheduledBiomes.length <= targetIdx) {
@@ -121,19 +129,24 @@ function ensureScheduleUpTo(targetIdx) {
       }
     }
 
-    // Alternate organically between ground-level 'valley' runs (2-4) and 'canyon' gorge crossings (1-2)
+    // Alternate organically between varied ground-level runs (plains/riverside/plateau/woodland) & canyon crossings
     if (canyonRunLeft > 0) {
       scheduledBiomes.push('canyon');
       canyonRunLeft--;
     } else {
       const prev = scheduledBiomes[idx - 1];
-      const prev2 = idx >= 2 ? scheduledBiomes[idx - 2] : 'valley';
-      const valleyStreak = (prev === 'valley' ? 1 : 0) + (prev === 'valley' && prev2 === 'valley' ? 1 : 0);
-      if (valleyStreak >= 2 && hash2(idx * 3.1, 19.7) < 0.42) {
+      const prev2 = idx >= 2 ? scheduledBiomes[idx - 2] : 'plains';
+      const groundStreak = (isGroundBiome(prev) ? 1 : 0) + (isGroundBiome(prev) && isGroundBiome(prev2) ? 1 : 0);
+      if (groundStreak >= 3 && hash2(idx * 3.1, 19.7) < 0.38) {
         scheduledBiomes.push('canyon');
         canyonRunLeft = hash2(idx * 5.7, 83.2) < 0.35 ? 1 : 0;
       } else {
-        scheduledBiomes.push('valley');
+        // Pick a non-repetitive ground biome biased against immediate repetition
+        let pickIdx = Math.floor(hash2(idx * 7.3, 31.9) * GROUND_BIOMES.length) % GROUND_BIOMES.length;
+        if (GROUND_BIOMES[pickIdx] === prev && hash2(idx * 2.9, 61.1) < 0.65) {
+          pickIdx = (pickIdx + 1 + Math.floor(hash2(idx * 4.1, 13.7) * 3)) % GROUND_BIOMES.length;
+        }
+        scheduledBiomes.push(GROUND_BIOMES[pickIdx]);
       }
     }
   }
@@ -149,8 +162,8 @@ export function getChunkBiome(chunkIndex) {
 
 /**
  * Structural track archetype:
- * - 'canyon' -> 'viaduct' (curved stone viaduct over deep gorge)
- * - 'valley' -> 'embankment' (ground-level meadow track, NO viaduct arches/piers!)
+ * - 'canyon' -> 'viaduct'
+ * - 'plains' / 'riverside' / 'plateau' / 'woodland' -> 'embankment' (ground-level track, NO viaduct arches/piers!)
  * - 'town'   -> 'station'
  * - 'tunnel' -> 'tunnel'
  */
@@ -158,7 +171,7 @@ export function getChunkArchetype(chunkIndex) {
   const biome = getChunkBiome(chunkIndex);
   if (biome === 'town') return 'station';
   if (biome === 'tunnel') return 'tunnel';
-  if (biome === 'valley') return 'embankment';
+  if (isGroundBiome(biome)) return 'embankment';
   return 'viaduct';
 }
 
@@ -264,14 +277,23 @@ export function sampleTrackArcPoint(refTrackZ, arcOffset) {
 }
 
 function biomeToVec(biome) {
-  if (biome === 'valley') return [0.0, 1.0, 0.0];
+  if (isGroundBiome(biome)) return [0.0, 1.0, 0.0];
   if (biome === 'town') return [0.0, 0.0, 1.0];
   if (biome === 'tunnel') return [0.76, 0.24, 0.0];
   return [1.0, 0.0, 0.0];
 }
 
+function subBiomeToVec(biome) {
+  if (biome === 'plains') return [1.0, 0.0, 0.0, 0.0];
+  if (biome === 'riverside') return [0.0, 1.0, 0.0, 0.0];
+  if (biome === 'plateau') return [0.0, 0.0, 1.0, 0.0];
+  if (biome === 'woodland') return [0.0, 0.0, 0.0, 1.0];
+  if (biome === 'tunnel') return [0.0, 0.0, 0.5, 0.5];
+  return [0.0, 0.0, 0.0, 0.0];
+}
+
 /**
- * Smooth continuous [wCanyon, wValley, wTown] weights purely from trackZ.
+ * Smooth continuous [wCanyon, wGreen, wTown] weights purely from trackZ.
  */
 export function getBiomeWeights(trackZ) {
   const u = -trackZ / CHUNK_LENGTH;
@@ -291,32 +313,73 @@ export function getBiomeWeights(trackZ) {
 }
 
 /**
+ * Smooth continuous [wPlains, wRiverside, wPlateau, wWoodland] weights purely from trackZ.
+ */
+export function getSubBiomeWeights(trackZ) {
+  const u = -trackZ / CHUNK_LENGTH;
+  const i0 = Math.floor(u);
+  const i1 = i0 + 1;
+  const frac = u - i0;
+  const t = smoothstep(0.18, 0.82, frac);
+
+  const s0 = subBiomeToVec(getChunkBiome(i0));
+  const s1 = subBiomeToVec(getChunkBiome(i1));
+  return [
+    s0[0] + (s1[0] - s0[0]) * t,
+    s0[1] + (s1[1] - s0[1]) * t,
+    s0[2] + (s1[2] - s0[2]) * t,
+    s0[3] + (s1[3] - s0[3]) * t
+  ];
+}
+
+/**
+ * Continuous low-frequency macro terrain-openness field driven by trackZ + WORLD_SEED.
+ * Opens distant walls out past |x| > 160..240m in open plains and river flats.
+ */
+export function getTerrainOpenness(trackZ) {
+  const macroNoise = perlin2D((trackZ + WORLD_SEED) * 0.0028 + 41.2, 7.9);
+  const u = -trackZ / CHUNK_LENGTH;
+  const i0 = Math.floor(u);
+  const i1 = i0 + 1;
+  const t = smoothstep(0.18, 0.82, u - i0);
+  const openVal = (b) => {
+    if (b === 'plains') return 1.0;
+    if (b === 'riverside') return 0.80;
+    if (b === 'plateau') return 0.58;
+    if (b === 'woodland') return 0.48;
+    if (b === 'town') return 0.30;
+    return 0.0;
+  };
+  const baseOpen = openVal(getChunkBiome(i0)) * (1.0 - t) + openVal(getChunkBiome(i1)) * t;
+  return Math.max(0.0, Math.min(1.0, baseOpen * 0.84 + macroNoise * (baseOpen > 0.7 ? 0.20 : 0.14)));
+}
+
+/**
  * Continuous ground-level embankment weight [0..1]:
- * 1.0 across EVERY 'valley' chunk so rails/ballast sit solidly on earth embankment, ramping cleanly
- * inside the adjacent viaduct span up to the abutment pier at the shared chunk border (ZERO seams!).
+ * 1.0 across EVERY ground-level chunk (plains/riverside/plateau/woodland), ramping cleanly
+ * inside adjacent viaduct spans up to the shared chunk border (ZERO seams!).
  */
 function getGroundEmbankmentWeight(trackZ) {
   const chunkIdx = Math.floor((64.0 - trackZ) / CHUNK_LENGTH);
   const zBorderStart = 64.0 - chunkIdx * CHUNK_LENGTH; // +64 local
   const zBorderEnd = zBorderStart - CHUNK_LENGTH;      // -64 local
 
-  const isValleyHere = getChunkBiome(chunkIdx) === 'valley';
-  if (isValleyHere) return 1.0;
+  const isGroundHere = isGroundBiome(getChunkBiome(chunkIdx));
+  if (isGroundHere) return 1.0;
 
   let w = 0.0;
-  if (getChunkBiome(chunkIdx - 1) === 'valley') {
-    // At trackZ == zBorderStart -> 1.0 (matches valley); fades to 0.0 at zBorderStart - 14m
+  if (isGroundBiome(getChunkBiome(chunkIdx - 1))) {
     w = Math.max(w, smoothstep(zBorderStart - 14.0, zBorderStart, trackZ));
   }
-  if (getChunkBiome(chunkIdx + 1) === 'valley') {
-    // At trackZ == zBorderEnd -> 1.0 (matches valley); fades to 0.0 at zBorderEnd + 14m
+  if (isGroundBiome(getChunkBiome(chunkIdx + 1))) {
     w = Math.max(w, 1.0 - smoothstep(zBorderEnd, zBorderEnd + 14.0, trackZ));
   }
   return w;
 }
 
 /**
- * Non-repeating Perlin-seeded river meander relative to the curved track center getTrackCenterX(trackZ).
+ * Non-repeating Perlin-seeded river meander relative to curved track center getTrackCenterX(trackZ).
+ * Hugs the embankment in 'riverside', sweeps gracefully far west in 'plains' for wide open flatlands.
  */
 export function getEndlessRiverX(trackZ) {
   const tx = getTrackCenterX(trackZ);
@@ -324,13 +387,15 @@ export function getEndlessRiverX(trackZ) {
   const heroMeander = 22.0 * Math.sin(trackZ * (Math.PI / CHUNK_LENGTH));
   const noiseMacro = (perlin2D(trackZ * 0.0068 + 11.4, 3.7) * 2.0 - 1.0) * 24.0;
   const noiseMid = (perlin2D(trackZ * 0.0175 + 29.1, 8.2) * 2.0 - 1.0) * 10.0;
-  const [, wValley, wTown] = getBiomeWeights(trackZ);
-  const westValleyShift = -28.0 * (wValley + wTown);
-  return tx + heroMeander * heroEnv + (westValleyShift + noiseMacro * 0.58 + noiseMid) * (1.0 - heroEnv * 0.78);
+  const [, , wTown] = getBiomeWeights(trackZ);
+  const [wPlains, wRiverside, wPlateau, wWoodland] = getSubBiomeWeights(trackZ);
+  const westShift = -(wPlains * 114.0 + wRiverside * 34.0 + (wPlateau + wWoodland) * 58.0 + wTown * 28.0);
+  return tx + heroMeander * heroEnv + (westShift + noiseMacro * 0.52 + noiseMid) * (1.0 - heroEnv * 0.78);
 }
 
 /**
- * Continuous zero-seam multi-biome heightfield across curved track spine (canyon, ground valley, town, tunnel).
+ * Continuous zero-seam multi-biome heightfield across curved track spine:
+ * canyon, open plains, riverside flats, alpine plateaus, woodland groves, alpine towns, tunnels.
  */
 export function getEndlessCanyonElevation(x, trackZ) {
   const riverBedY = WORLD_CONFIG.riverY - 1.8; // -23.8m
@@ -341,14 +406,16 @@ export function getEndlessCanyonElevation(x, trackZ) {
   const xRiv = getEndlessRiverX(trackZ);
   const dRiver = Math.abs(x - xRiv);
 
-  const [wCanyon, wValley, wTown] = getBiomeWeights(trackZ);
+  const [wCanyon, , wTown] = getBiomeWeights(trackZ);
+  const [wPlains, wRiverside, wPlateau, wWoodland] = getSubBiomeWeights(trackZ);
+  const openness = getTerrainOpenness(trackZ);
 
   const macroCrag = fbm2D(x * 0.015 + 3.7, trackZ * 0.015 + 9.2, 4);
   const ridge = ridgedFbm2D(x * 0.024 + 1.4, trackZ * 0.024 + 5.1, 4);
   const fineSpire = ridgedFbm2D(x * 0.064 + 8.3, trackZ * 0.064 + 2.2, 3);
   const gentleRoll = fbm2D(x * 0.011 + 19.4, trackZ * 0.011 + 4.8, 3);
 
-  // 1) Kızıl Kanyon height profile
+  // 1) Kızıl Kanyon height profile (steep terraced walls)
   const wallT = smoothstep(13.0, 92.0, dRiver);
   const rawRise = wallT * (56.0 + macroCrag * 22.0 + ridge * 16.0);
   const stepH = 6.8;
@@ -376,22 +443,36 @@ export function getEndlessCanyonElevation(x, trackZ) {
     hCanyon = Math.max(hCanyon, riverBedY + (eL + smoothstep(0.18, 0.72, eF)) * stepH);
   }
 
-  // 2) Çiçekli Yeşil Vadi height profile: ground-level lush meadows flanking curved tracks
-  const valleyShelfT = smoothstep(14.0, 56.0, dRiver);
-  const valleyHill = (gentleRoll - 0.35) * 14.0 + ridge * 8.5;
-  let hValley = riverBedY + 2.4 + valleyShelfT * (21.5 + valleyHill);
-  if (absDx > 2.75 && dRiver > 18.5) {
-    const meadowSide = smoothstep(2.75, 5.2, absDx) * (1.0 - smoothstep(82.0, 140.0, absDx));
-    const dryRiverMask = smoothstep(18.5, 22.5, dRiver);
-    const meadowElev = -1.75 + (gentleRoll - 0.38) * 10.5 + macroCrag * 4.8;
-    hValley = hValley * (1.0 - meadowSide * dryRiverMask * 0.92) + meadowElev * (meadowSide * dryRiverMask * 0.92);
-  }
-  if (absDx > 78.0) {
-    const outerPeak = smoothstep(78.0, 155.0, absDx);
-    hValley = Math.max(hValley, -3.5 + outerPeak * (36.0 + ridge * 22.0));
+  // 2A) Wide Open Plains ('plains') — expansive flatlands pushing distant silhouettes out past |dx| > 165..240m
+  const plainsRivT = smoothstep(13.5, 52.0, dRiver);
+  const plainsMeadow = -1.72 + (gentleRoll - 0.48) * 3.4 + (macroCrag - 0.5) * 1.4;
+  const plainsHorizon = absDx > 164.0 ? smoothstep(164.0, 238.0, absDx) * (6.0 + ridge * 11.0 * (1.2 - openness * 0.65)) : 0.0;
+  const hPlains = riverBedY + plainsRivT * (plainsMeadow - riverBedY) + plainsHorizon;
+
+  // 2B) Riverside Floodplains ('riverside') — broad gentle grassy/silty banks hugging the river
+  const rivBankT = smoothstep(13.0, 48.0, dRiver);
+  const rivBench = -1.68 + (gentleRoll - 0.45) * 5.2 + (macroCrag - 0.5) * 2.2;
+  const rivSiltShelf = riverBedY + 2.8 + smoothstep(13.0, 28.0, dRiver) * 15.0;
+  let hRiverside = riverBedY + smoothstep(13.0, 24.0, dRiver) * (rivSiltShelf - riverBedY);
+  hRiverside = hRiverside * (1.0 - rivBankT) + rivBench * rivBankT;
+  if (absDx > 135.0) {
+    const rivFarHills = smoothstep(135.0, 228.0, absDx) * (14.0 + ridge * 16.0 * (1.1 - openness * 0.5));
+    hRiverside = Math.max(hRiverside, -2.5 + rivFarHills);
   }
 
-  // 3) Dağ Kasabası height profile
+  // 2C) Alpine Flower Plateau ('plateau') — gently rolling meadow hills with open vista
+  const platRivT = smoothstep(13.5, 50.0, dRiver);
+  const platMeadow = -1.55 + (gentleRoll - 0.38) * 9.2 + (macroCrag - 0.48) * 4.4;
+  const platOuter = absDx > 110.0 ? smoothstep(110.0, 210.0, absDx) * (18.0 + ridge * 16.0) : 0.0;
+  const hPlateau = riverBedY + platRivT * (platMeadow - riverBedY) + platOuter;
+
+  // 2D) Sparse Woodland Groves ('woodland') — soft mossy hills & distant timbered ridges
+  const woodRivT = smoothstep(13.5, 50.0, dRiver);
+  const woodFloor = -1.60 + (gentleRoll - 0.40) * 8.4 + ridge * 4.2;
+  const woodOuter = absDx > 95.0 ? smoothstep(95.0, 198.0, absDx) * (24.0 + ridge * 18.0) : 0.0;
+  const hWoodland = riverBedY + woodRivT * (woodFloor - riverBedY) + woodOuter;
+
+  // 3) Dağ Kasabası ('town') height profile
   const townShelfT = smoothstep(13.0, 52.0, dRiver);
   let hTown = riverBedY + 2.0 + townShelfT * (22.0 + gentleRoll * 9.5);
   if (absDx > 2.75 && absDx < 58.0 && dRiver > 18.5) {
@@ -405,12 +486,19 @@ export function getEndlessCanyonElevation(x, trackZ) {
     hTown = Math.max(hTown, -2.0 + backSlope * (42.0 + ridge * 20.0));
   }
 
-  let h = hCanyon * wCanyon + hValley * wValley + hTown * wTown;
+  let h =
+    hCanyon * wCanyon +
+    hPlains * wPlains +
+    hRiverside * wRiverside +
+    hPlateau * wPlateau +
+    hWoodland * wWoodland +
+    hTown * wTown;
 
-  // Ground-level embankment under valley tracks vs open gorge under viaduct tracks
+  // Ground-level embankment under ground biomes vs open gorge under viaduct tracks
   const groundW = getGroundEmbankmentWeight(trackZ);
+  const greenSum = wPlains + wRiverside + wPlateau + wWoodland;
   if (absDx < 17.5 && groundW < 0.999) {
-    const dryMeadowMask = smoothstep(18.5, 22.5, dRiver) * (wValley + wTown);
+    const dryMeadowMask = smoothstep(18.5, 22.5, dRiver) * (greenSum + wTown);
     const openHalfW = 17.5 * (1.0 - dryMeadowMask) + 3.5 * dryMeadowMask;
     const innerHalfW = 8.5 * (1.0 - dryMeadowMask) + 2.65 * dryMeadowMask;
     if (absDx < openHalfW) {
@@ -419,8 +507,8 @@ export function getEndlessCanyonElevation(x, trackZ) {
     }
   }
   if (groundW > 0.001 && absDx < 9.5) {
-    const bedShoulder = 1.0 - smoothstep(1.95, 8.8, absDx);
-    const embTarget = WORLD_CONFIG.viaductDeckY - 0.04 - smoothstep(2.1, 8.8, absDx) * 0.55;
+    const bedShoulder = 1.0 - smoothstep(2.05, 8.8, absDx);
+    const embTarget = WORLD_CONFIG.viaductDeckY - 0.015 - smoothstep(2.25, 7.8, absDx) * 0.44;
     h = h * (1.0 - bedShoulder * groundW) + embTarget * (bedShoulder * groundW);
   }
 
@@ -539,6 +627,8 @@ function buildCurvedTrackStripGeo(profilePts, localZStart, localZEnd, segZ, zCen
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
   return geo;
 }
 
@@ -601,22 +691,27 @@ function createCurvedPineTrunkGeo() {
 
 function createOrganicPineCanopyGeo() {
   const lobes = [];
-  const tierCount = 12;
+  const tierCount = 16;
   for (let i = 0; i < tierCount; i++) {
     const t = i / (tierCount - 1);
-    const y = 2.0 + t * 4.4;
+    const y = 1.85 + t * 4.55;
     const angle = i * 2.39996;
-    const ringR = (1.0 - t * 0.85) * 0.78 * (i === tierCount - 1 ? 0.0 : 1.0);
-    const rad = 1.32 * (1.0 - t * 0.54);
+    const ringR = (1.0 - t * 0.88) * 0.72 * (i === tierCount - 1 ? 0.0 : 1.0);
+    const rad = 1.24 * (1.0 - t * 0.58);
 
-    const raw = new THREE.SphereGeometry(rad, 16, 12);
+    const raw = new THREE.SphereGeometry(rad, 18, 12);
     const p = raw.attributes.position;
     for (let k = 0; k < p.count; k++) {
       const vx = p.getX(k);
       const vy = p.getY(k);
       const vz = p.getZ(k);
-      const bump = 1.0 + 0.16 * Math.sin(vx * 3.4 + i) * Math.cos(vz * 3.6 - vy * 2.0);
-      p.setXYZ(k, vx * bump * 1.12, vy * bump * 0.68, vz * bump * 1.12);
+      const rHoriz = Math.hypot(vx, vz) / Math.max(0.05, rad);
+      const az = Math.atan2(vz, vx);
+      // Serrated evergreen branch-fronds + natural gravity droop toward outer tips
+      const frondSerration = 1.0 + 0.24 * Math.cos(az * 7.0 + i * 1.3) * smoothstep(0.18, 0.9, rHoriz);
+      const twigJagged = 1.0 + 0.14 * Math.sin(vx * 5.2 + i) * Math.cos(vz * 5.4 - vy * 3.1);
+      const droop = -(rHoriz * rHoriz) * 0.42 * (1.0 - t * 0.35);
+      p.setXYZ(k, vx * frondSerration * twigJagged * 1.18, vy * 0.54 + droop, vz * frondSerration * twigJagged * 1.18);
     }
     raw.deleteAttribute('uv');
     raw.deleteAttribute('normal');
@@ -670,30 +765,43 @@ function createBranchingTreeTrunkGeo() {
 
 function createBlossomCanopyGeo() {
   const puffs = [];
+  // Fine asymmetrical multi-scale twig & foliage clusters arranged along forked limbs (no big puffy clay spheres)
   const specs = [
-    [0.0, 4.45, 0.0, 1.38],
-    [1.35, 3.85, 0.55, 1.16],
-    [-1.12, 3.72, 0.88, 1.12],
-    [-0.35, 3.80, -1.32, 1.14],
-    [0.82, 4.35, -0.82, 1.05],
-    [-0.95, 4.38, -0.45, 1.02],
-    [0.28, 4.65, 1.05, 0.98],
-    [1.72, 3.35, -0.35, 0.88],
-    [-1.58, 3.30, -0.25, 0.86],
-    [0.12, 5.05, -0.15, 0.95],
-    [-0.55, 3.25, 1.42, 0.84],
-    [0.95, 3.28, 1.25, 0.85]
+    [0.0, 4.45, 0.0, 0.82],
+    [0.65, 4.75, 0.35, 0.64],
+    [-0.58, 4.65, -0.32, 0.62],
+    [1.22, 3.82, 0.52, 0.72],
+    [1.68, 3.68, 0.85, 0.52],
+    [1.52, 4.18, 0.18, 0.54],
+    [-1.02, 3.68, 0.82, 0.70],
+    [-1.48, 3.55, 1.15, 0.50],
+    [-1.32, 4.02, 0.35, 0.52],
+    [-0.32, 3.78, -1.24, 0.72],
+    [-0.55, 3.62, -1.68, 0.52],
+    [0.12, 4.15, -1.18, 0.55],
+    [0.82, 4.35, -0.78, 0.66],
+    [-0.88, 4.32, -0.45, 0.64],
+    [0.28, 4.55, 0.98, 0.65],
+    [1.75, 3.25, -0.38, 0.52],
+    [-1.58, 3.22, -0.25, 0.50],
+    [0.12, 5.15, -0.15, 0.58],
+    [-0.55, 3.25, 1.38, 0.52],
+    [0.95, 3.28, 1.25, 0.54],
+    [0.35, 3.45, 1.55, 0.46],
+    [-0.18, 4.92, 0.55, 0.48]
   ];
   for (let i = 0; i < specs.length; i++) {
     const [px, py, pz, r] = specs[i];
-    const raw = new THREE.SphereGeometry(r, 16, 12);
+    const raw = new THREE.SphereGeometry(r, 14, 10);
     const p = raw.attributes.position;
     for (let k = 0; k < p.count; k++) {
       const vx = p.getX(k);
       const vy = p.getY(k);
       const vz = p.getZ(k);
-      const bump = 1.0 + 0.11 * Math.sin(vx * 3.0 + i) * Math.cos(vz * 3.2 + vy * 1.9);
-      p.setXYZ(k, vx * bump * 1.14, vy * bump * 0.78, vz * bump * 1.14);
+      const az = Math.atan2(vz, vx);
+      const serrated = 1.0 + 0.18 * Math.sin(az * 5.0 + i * 1.7) + 0.14 * Math.cos(vy * 6.5 - vx * 4.2);
+      const asym = 1.0 + 0.14 * Math.sin(vx * 3.8 + i) * Math.cos(vz * 4.1 + vy * 2.4);
+      p.setXYZ(k, vx * serrated * asym * 1.18, vy * asym * 0.72, vz * serrated * asym * 1.18);
     }
     raw.deleteAttribute('uv');
     raw.deleteAttribute('normal');
@@ -757,31 +865,71 @@ function createGrassTuftGeo() {
   return geo;
 }
 
+function createSculptedBoulderGeo() {
+  const raw = new THREE.SphereGeometry(1.0, 20, 14);
+  const pos = raw.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    // Angular fractured granite ridges & stratified rock planes (smooth-welded normals)
+    const ridgeA = 1.0 - Math.abs(Math.sin(x * 2.4 + z * 1.9 + 0.5));
+    const ridgeB = 1.0 - Math.abs(Math.cos(y * 3.6 - x * 2.2));
+    const strataStep = Math.floor((y + 1.0) * 3.2) * 0.05;
+    const lump = 0.82 + ridgeA * 0.26 + ridgeB * 0.14 + strataStep + 0.06 * Math.sin(z * 5.6 + y * 3.8);
+    const flatBase = y < -0.18 ? y * 0.54 : y * 0.86;
+    pos.setXYZ(i, x * lump * 1.22, flatBase * lump, z * lump * 1.08);
+  }
+  raw.deleteAttribute('uv');
+  raw.deleteAttribute('normal');
+  const smooth = mergeVertices(raw, 1e-4);
+  raw.dispose();
+  smooth.computeVertexNormals();
+  return smooth;
+}
+
 /**
  * Shared reusable geometries & materials across all streamed chunks.
  */
 function createSharedChunkAssets(baseMaterials) {
-  const stoneTex = createAshlarStoneTextureSet();
-  const stoneMat = new THREE.MeshStandardMaterial({
-    map: stoneTex.map,
-    normalMap: stoneTex.normalMap,
-    normalScale: new THREE.Vector2(0.95, 0.95),
-    roughnessMap: stoneTex.roughnessMap,
-    roughness: 0.84,
-    metalness: 0.04,
-    envMapIntensity: 0.38
-  });
+  const windTimeUniform = { value: 0.0 };
+  const snowUniforms = {
+    uWinter: { value: 0.0 },
+    uTime: windTimeUniform,
+    uWorldXOffset: { value: 0.0 },
+    uWorldZOffset: { value: 0.0 },
+    uTrackCurveParams: { value: new THREE.Vector3(0, 0, 0) }
+  };
 
-  const stoneTrimMat = new THREE.MeshStandardMaterial({
-    color: 0xd9c2a3,
-    map: stoneTex.map,
-    normalMap: stoneTex.normalMap,
-    normalScale: new THREE.Vector2(0.75, 0.75),
-    roughnessMap: stoneTex.roughnessMap,
-    roughness: 0.78,
-    metalness: 0.04,
-    envMapIntensity: 0.42
-  });
+  const stoneTex = createAshlarStoneTextureSet();
+  const stoneMat = attachSnowAndWindowLight(
+    new THREE.MeshStandardMaterial({
+      map: stoneTex.map,
+      normalMap: stoneTex.normalMap,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughnessMap: stoneTex.roughnessMap,
+      roughness: 0.84,
+      metalness: 0.04,
+      envMapIntensity: 0.38
+    }),
+    snowUniforms,
+    { snowThreshold: 0.36, snowStrength: 1.0, windowLightScale: 1.05 }
+  );
+
+  const stoneTrimMat = attachSnowAndWindowLight(
+    new THREE.MeshStandardMaterial({
+      color: 0xd9c2a3,
+      map: stoneTex.map,
+      normalMap: stoneTex.normalMap,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughnessMap: stoneTex.roughnessMap,
+      roughness: 0.78,
+      metalness: 0.04,
+      envMapIntensity: 0.42
+    }),
+    snowUniforms,
+    { snowThreshold: 0.32, snowStrength: 1.0, windowLightScale: 1.15 }
+  );
 
   const darkTunnelMat = new THREE.MeshStandardMaterial({
     color: 0x1b1715,
@@ -793,6 +941,30 @@ function createSharedChunkAssets(baseMaterials) {
   });
 
   const { ballastMat, sleeperMat, steelRailMat } = createBallastAndWoodMaterials();
+  attachSnowAndWindowLight(ballastMat, snowUniforms, {
+    snowThreshold: 0.25,
+    snowStrength: 0.94,
+    windowLightScale: 1.25
+  });
+  attachSnowAndWindowLight(sleeperMat, snowUniforms, {
+    snowThreshold: 0.44,
+    snowStrength: 0.62,
+    windowLightScale: 0.85
+  });
+
+  const boulderGeo = createSculptedBoulderGeo();
+  const boulderMat = attachSnowAndWindowLight(
+    new THREE.MeshStandardMaterial({
+      color: 0x4e433c,
+      normalMap: stoneTex.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 0.90,
+      metalness: 0.05
+    }),
+    snowUniforms,
+    { snowThreshold: 0.44, snowStrength: 1.0, windowLightScale: 0.95 }
+  );
+
   const rockMat = createStratifiedRockMaterial();
   const waterMat = createRiverWaterMaterial();
 
@@ -968,11 +1140,20 @@ function createSharedChunkAssets(baseMaterials) {
   });
 
   // --- Biome InstancedMesh Shared Geometries & Materials ---
-  const windTimeUniform = { value: 0.0 };
-  const attachTreeSway = (mat, swayAmp = 0.085) => {
+  const attachTreeSway = (mat, swayAmp = 0.085, { snowBoughs = false } = {}) => {
+    const baseKey = mat.customProgramCacheKey ? mat.customProgramCacheKey() : '';
+    mat.customProgramCacheKey = () => `${baseKey}_tree_${swayAmp.toFixed(3)}_${snowBoughs ? 1 : 0}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = windTimeUniform;
-      shader.vertexShader = `uniform float uTime;\n` + shader.vertexShader;
+      shader.uniforms.uWinter = snowUniforms.uWinter;
+      shader.uniforms.uSnowWorldX = snowUniforms.uWorldXOffset;
+      shader.uniforms.uSnowWorldZ = snowUniforms.uWorldZOffset;
+      shader.vertexShader =
+        `
+        uniform float uTime;
+        varying vec3 vTreeWorldPos;
+        varying vec3 vTreeWorldNormal;
+        ` + shader.vertexShader;
       shader.vertexShader = shader.vertexShader.replace(
         '#include <begin_vertex>',
         `
@@ -987,12 +1168,78 @@ function createSharedChunkAssets(baseMaterials) {
         transformed.z += cos(swayA * 0.85) * ${(swayAmp * 0.72).toFixed(4)} * treeH;
         `
       );
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <project_vertex>',
+        `
+        #include <project_vertex>
+        vec4 tWp = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          tWp = instanceMatrix * tWp;
+        #endif
+        vTreeWorldPos = (modelMatrix * tWp).xyz;
+        vec3 tWn = objectNormal;
+        #ifdef USE_INSTANCING
+          tWn = mat3(instanceMatrix) * tWn;
+        #endif
+        vTreeWorldNormal = normalize(mat3(modelMatrix) * tWn);
+        `
+      );
+      shader.fragmentShader =
+        `
+        uniform float uWinter;
+        uniform float uSnowWorldX;
+        uniform float uSnowWorldZ;
+        varying vec3 vTreeWorldPos;
+        varying vec3 vTreeWorldNormal;
+        ` + shader.fragmentShader;
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <roughnessmap_fragment>',
+        `
+        #include <roughnessmap_fragment>
+        float pineSnowMask = 0.0;
+        vec3 tpTree = vec3(vTreeWorldPos.x + uSnowWorldX, vTreeWorldPos.y, vTreeWorldPos.z - uSnowWorldZ);
+        float needleMicro = fract(sin(dot(floor(tpTree * 7.5), vec3(12.9, 78.2, 45.1))) * 43758.5);
+        ${
+          snowBoughs
+            ? `
+        // Crisp evergreen needle contrast even in normal season
+        diffuseColor.rgb *= mix(0.74, 1.18, needleMicro);
+        if (uWinter > 0.01) {
+          float driftN = fract(sin(dot(floor(tpTree * 1.9), vec3(17.3, 53.1, 29.7))) * 24634.6);
+          float boughN = normalize(vTreeWorldNormal).y;
+          float boughUp = smoothstep(0.22, 0.68, boughN + (driftN - 0.48) * 0.34);
+          pineSnowMask = clamp(boughUp * smoothstep(0.05, 0.85, uWinter * 1.15), 0.0, 1.0);
+          vec3 pineSnowShadow = vec3(0.58, 0.70, 0.90);
+          vec3 pineSnowCrest  = vec3(0.94, 0.96, 1.00);
+          vec3 pineSnowCol = mix(pineSnowShadow, pineSnowCrest, smoothstep(0.25, 0.75, boughN * 0.65 + driftN * 0.35));
+          diffuseColor.rgb = mix(diffuseColor.rgb, pineSnowCol, pineSnowMask);
+          roughnessFactor = mix(roughnessFactor, 0.56, pineSnowMask * 0.8);
+        }
+        `
+            : `
+        diffuseColor.rgb *= mix(0.84, 1.14, needleMicro);
+        if (uWinter > 0.01) {
+          // Dormant dark winter twig/bark core + crisp frost rime only on upper exposed twigs
+          float wT = smoothstep(0.12, 0.88, uWinter);
+          float twigN = normalize(vTreeWorldNormal).y;
+          vec3 dormantBark = mix(vec3(0.20, 0.17, 0.21), vec3(0.34, 0.31, 0.38), needleMicro);
+          vec3 twigFrost = vec3(0.84, 0.89, 0.97);
+          float frostCap = smoothstep(0.28, 0.76, twigN + (needleMicro - 0.5) * 0.28);
+          diffuseColor.rgb = mix(diffuseColor.rgb, mix(dormantBark, twigFrost, frostCap * 0.86), wT * 0.92);
+          pineSnowMask = frostCap * wT * 0.65;
+        }
+        `
+        }
+        `
+      );
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <emissivemap_fragment>',
         `
         #include <emissivemap_fragment>
         float treeRim = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.2);
-        totalEmissiveRadiance += diffuseColor.rgb * vec3(0.42, 0.28, 0.16) * treeRim;
+        vec3 rimCol = mix(vec3(0.42, 0.28, 0.16), vec3(0.45, 0.62, 0.88), clamp(uWinter, 0.0, 1.0));
+        totalEmissiveRadiance += diffuseColor.rgb * rimCol * treeRim;
+        totalEmissiveRadiance += vec3(0.08, 0.13, 0.24) * pineSnowMask * 0.42;
         `
       );
     };
@@ -1010,7 +1257,8 @@ function createSharedChunkAssets(baseMaterials) {
       roughness: 0.85,
       metalness: 0.02
     }),
-    0.075
+    0.075,
+    { snowBoughs: true }
   );
 
   const blossomTrunkGeo = createBranchingTreeTrunkGeo();
@@ -1024,7 +1272,8 @@ function createSharedChunkAssets(baseMaterials) {
       roughness: 0.76,
       metalness: 0.02
     }),
-    0.10
+    0.10,
+    { snowBoughs: false }
   );
 
   const grassTuftGeo = createGrassTuftGeo();
@@ -1032,17 +1281,21 @@ function createSharedChunkAssets(baseMaterials) {
     side: THREE.DoubleSide,
     uniforms: {
       uTime: windTimeUniform,
-      uWorldXOffset: { value: 0.0 },
-      uWorldZOffset: { value: 0.0 },
+      uWinter: snowUniforms.uWinter,
+      uWorldXOffset: snowUniforms.uWorldXOffset,
+      uWorldZOffset: snowUniforms.uWorldZOffset,
+      uTrackCurveParams: snowUniforms.uTrackCurveParams,
       uFogColor: { value: new THREE.Color(WORLD_CONFIG.fogColorHex) },
       uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity }
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
+      uniform float uWinter;
       uniform float uWorldXOffset;
       uniform float uWorldZOffset;
       varying float vTip;
       varying vec3 vColor;
+      varying vec3 vWorldPos;
       varying float vFogDepth;
 
       void main() {
@@ -1054,6 +1307,7 @@ function createSharedChunkAssets(baseMaterials) {
         #endif
 
         vec4 localPos = vec4(position, 1.0);
+        localPos.y *= mix(1.0, 0.24, smoothstep(0.18, 0.78, uWinter));
         #ifdef USE_INSTANCING
           localPos = instanceMatrix * localPos;
         #endif
@@ -1063,10 +1317,11 @@ function createSharedChunkAssets(baseMaterials) {
 
         float windWave = sin(trackPos.x * 0.24 + trackPos.z * 0.18 + uTime * 1.6);
         float gust = cos(trackPos.x * 0.11 - trackPos.z * 0.14 + uTime * 0.95) * 0.35;
-        float bend = vTip * vTip * (0.19 * windWave + 0.08 * gust);
+        float bend = vTip * vTip * (0.19 * windWave + 0.08 * gust) * mix(1.0, 0.35, uWinter);
         wp.x += bend;
         wp.z += bend * 0.45;
         wp.y -= abs(bend) * 0.16;
+        vWorldPos = wp.xyz;
 
         vec4 mvPos = viewMatrix * wp;
         vFogDepth = -mvPos.z;
@@ -1076,15 +1331,37 @@ function createSharedChunkAssets(baseMaterials) {
     fragmentShader: /* glsl */ `
       uniform vec3 uFogColor;
       uniform float uFogDensity;
+      uniform float uWinter;
+      uniform vec3 uTrackCurveParams;
       varying float vTip;
       varying vec3 vColor;
+      varying vec3 vWorldPos;
       varying float vFogDepth;
 
       void main() {
         vec3 baseCol = vec3(0.025, 0.195, 0.042);
         vec3 tipCol  = vec3(0.165, 0.560, 0.105);
         vec3 col = mix(baseCol, tipCol, smoothstep(0.05, 0.95, vTip)) * vColor;
-        col += vec3(0.95, 0.62, 0.24) * pow(vTip, 2.0) * 0.22;
+        col += vec3(0.95, 0.62, 0.24) * pow(vTip, 2.0) * 0.22 * (1.0 - uWinter * 0.75);
+
+        if (uWinter > 0.01) {
+          vec3 frostBase = vec3(0.62, 0.70, 0.84);
+          vec3 frostTip  = vec3(0.90, 0.94, 1.00);
+          col = mix(col, mix(frostBase, frostTip, smoothstep(0.12, 0.90, vTip)), smoothstep(0.04, 0.78, uWinter) * 0.94);
+          float z = vWorldPos.z;
+          if (z > -20.0 && z < 48.0) {
+            float cx = z * (uTrackCurveParams.x + 0.5 * uTrackCurveParams.y * z);
+            float dT = abs(vWorldPos.x - cx);
+            float latF = clamp(1.0 - smoothstep(2.2, 8.8, dT), 0.0, 1.0);
+            float sMask = smoothstep(1.10, 2.20, dT) * pow(latF, 1.65);
+            float cHero = smoothstep(-6.4, -4.6, z) * (1.0 - smoothstep(4.6, 6.4, z));
+            float c1    = smoothstep(7.4, 9.2, z) * (1.0 - smoothstep(18.4, 20.2, z));
+            float c2    = smoothstep(21.2, 23.0, z) * (1.0 - smoothstep(32.2, 34.0, z));
+            float c3    = smoothstep(35.0, 36.8, z) * (1.0 - smoothstep(46.0, 47.8, z));
+            float coachEnv = max(max(cHero, c1), max(c2, c3));
+            col += vec3(1.22, 0.72, 0.22) * sMask * coachEnv * uWinter * 0.55;
+          }
+        }
 
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
         col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
@@ -1098,6 +1375,7 @@ function createSharedChunkAssets(baseMaterials) {
     depthWrite: false,
     uniforms: {
       uTime: windTimeUniform,
+      uWinter: snowUniforms.uWinter,
       uFogColor: { value: new THREE.Color(WORLD_CONFIG.fogColorHex) },
       uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity }
     },
@@ -1128,11 +1406,14 @@ function createSharedChunkAssets(baseMaterials) {
     fragmentShader: /* glsl */ `
       uniform vec3 uFogColor;
       uniform float uFogDensity;
+      uniform float uWinter;
       varying vec3 vColor;
       varying float vFogDepth;
       varying float vAlpha;
 
       void main() {
+        float seasonVis = 1.0 - smoothstep(0.12, 0.72, uWinter);
+        if (seasonVis <= 0.01) discard;
         vec2 c = gl_PointCoord - 0.5;
         c.x *= 1.45;
         float d = length(c);
@@ -1140,12 +1421,12 @@ function createSharedChunkAssets(baseMaterials) {
         float soft = smoothstep(0.5, 0.1, d);
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
         vec3 col = mix(vColor, uFogColor, clamp(fogFactor, 0.0, 1.0));
-        gl_FragColor = vec4(col, soft * vAlpha);
+        gl_FragColor = vec4(col, soft * vAlpha * seasonVis);
       }
     `
   });
 
-  // Wildflowers
+  // Wildflowers (smooth organic curved stems/leaves & sculpted welded petal clusters — ZERO cones/dodecahedrons)
   const stemParts = [];
   const leafSpecs = [
     [0.0, 0.0, 0.0, 0.35],
@@ -1155,50 +1436,77 @@ function createSharedChunkAssets(baseMaterials) {
     [-0.08, 0.14, -0.28, 0.42]
   ];
   for (const [lx, lz, rx, rz] of leafSpecs) {
-    const sg = new THREE.CylinderGeometry(0.022, 0.036, 0.56, 5);
+    const sg = new THREE.CylinderGeometry(0.022, 0.036, 0.56, 6);
     sg.rotateX(rx);
     sg.rotateZ(rz);
     sg.translate(lx, 0.25, lz);
     stemParts.push(sg);
-    const leaf = new THREE.ConeGeometry(0.085, 0.26, 4);
-    leaf.rotateX(Math.PI * 0.36 + rx * 0.5);
+
+    const leaf = new THREE.SphereGeometry(0.09, 8, 6);
+    leaf.scale(0.62, 0.22, 1.45);
+    leaf.rotateX(Math.PI * 0.28 + rx * 0.5);
     leaf.rotateZ(rz);
     leaf.translate(lx * 1.35, 0.14, lz * 1.35);
     stemParts.push(leaf);
   }
   const flowerStemGeo = mergeStaticGeometries(stemParts);
   for (const g of stemParts) g.dispose();
-  const flowerStemMat = new THREE.MeshStandardMaterial({ color: 0x2d6e1d, emissive: new THREE.Color(0x0c2408), emissiveIntensity: 0.2, roughness: 0.85 });
+  const flowerStemMat = attachSnowAndWindowLight(
+    new THREE.MeshStandardMaterial({ color: 0x2d6e1d, emissive: new THREE.Color(0x0c2408), emissiveIntensity: 0.2, roughness: 0.85 }),
+    snowUniforms,
+    { snowThreshold: 0.2, snowStrength: 0.82, includeWindowGlow: false, buryWithWinter: true }
+  );
 
   const bloomParts = [];
   const bloomOffsets = [
-    [0.0, 0.56, 0.0, 0.165],
-    [0.21, 0.46, 0.11, 0.135],
-    [-0.20, 0.44, -0.10, 0.14],
-    [0.08, 0.42, -0.21, 0.13],
-    [-0.12, 0.48, 0.20, 0.135],
+    [0.0, 0.56, 0.0, 0.155],
+    [0.21, 0.46, 0.11, 0.130],
+    [-0.20, 0.44, -0.10, 0.135],
+    [0.08, 0.42, -0.21, 0.125],
+    [-0.12, 0.48, 0.20, 0.130],
     [0.14, 0.51, -0.06, 0.115]
   ];
   for (const [bx, by, bz, br] of bloomOffsets) {
-    const bl = new THREE.DodecahedronGeometry(br, 0);
-    bl.scale(1.22, 0.58, 1.22);
-    bl.translate(bx, by, bz);
-    bloomParts.push(bl);
+    const rawBl = new THREE.SphereGeometry(br, 10, 7);
+    const bp = rawBl.attributes.position;
+    for (let k = 0; k < bp.count; k++) {
+      const vx = bp.getX(k);
+      const vy = bp.getY(k);
+      const vz = bp.getZ(k);
+      const ang = Math.atan2(vz, vx);
+      const lobe = 1.0 + 0.16 * Math.cos(ang * 5.0);
+      bp.setXYZ(k, vx * 1.18 * lobe, vy * 0.52, vz * 1.18 * lobe);
+    }
+    rawBl.deleteAttribute('uv');
+    rawBl.deleteAttribute('normal');
+    const smoothBl = mergeVertices(rawBl, 1e-4);
+    rawBl.dispose();
+    smoothBl.computeVertexNormals();
+    smoothBl.translate(bx, by, bz);
+    bloomParts.push(smoothBl);
   }
   const flowerBloomGeo = mergeStaticGeometries(bloomParts);
   for (const g of bloomParts) g.dispose();
-  const flowerBloomMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    emissive: new THREE.Color(0x402408),
-    emissiveIntensity: 0.36,
-    roughness: 0.58,
-    metalness: 0.02
-  });
+  const flowerBloomMat = attachSnowAndWindowLight(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: new THREE.Color(0x402408),
+      emissiveIntensity: 0.36,
+      roughness: 0.58,
+      metalness: 0.02
+    }),
+    snowUniforms,
+    { snowThreshold: 0.15, snowStrength: 0.88, includeWindowGlow: false, buryWithWinter: true }
+  );
 
   // Alpine Village Cottages
   const housePlinthGeo = new THREE.BoxGeometry(5.25, 2.8, 4.65);
   housePlinthGeo.translate(0, -0.15, 0);
-  const housePlinthMat = new THREE.MeshStandardMaterial({ color: 0x8f7e6b, roughness: 0.9, metalness: 0.04 });
+  const housePlinthMat = attachSnowAndWindowLight(
+    new THREE.MeshStandardMaterial({ color: 0x8f7e6b, roughness: 0.9, metalness: 0.04 }),
+    snowUniforms,
+    { snowThreshold: 0.38, snowStrength: 0.88, windowLightScale: 0.8 }
+  );
 
   const upperGableShape = new THREE.Shape();
   upperGableShape.moveTo(-2.4, 1.25);
@@ -1266,7 +1574,11 @@ function createSharedChunkAssets(baseMaterials) {
   const houseRoofGeo = mergeStaticGeometries([mainRoofGeo, chimneyGeo]);
   mainRoofGeo.dispose();
   chimneyGeo.dispose();
-  const houseRoofMat = new THREE.MeshStandardMaterial({ color: 0x452b22, roughness: 0.84, metalness: 0.06 });
+  const houseRoofMat = attachSnowAndWindowLight(
+    new THREE.MeshStandardMaterial({ color: 0x452b22, roughness: 0.84, metalness: 0.06 }),
+    snowUniforms,
+    { snowThreshold: 0.22, snowStrength: 1.0, windowLightScale: 0.35 }
+  );
 
   const winParts = [];
   for (const sx of [-2.44, 2.44]) {
@@ -1309,7 +1621,11 @@ function createSharedChunkAssets(baseMaterials) {
   fPost.dispose();
   fRailTop.dispose();
   fRailMid.dispose();
-  const fenceMat = new THREE.MeshStandardMaterial({ color: 0x6e4726, roughness: 0.9, metalness: 0.02 });
+  const fenceMat = attachSnowAndWindowLight(
+    new THREE.MeshStandardMaterial({ color: 0x6e4726, roughness: 0.9, metalness: 0.02 }),
+    snowUniforms,
+    { snowThreshold: 0.38, snowStrength: 0.86, windowLightScale: 0.95 }
+  );
 
   // 5) Soaring Bird Silhouette Geometry (6 triangles, abs(x) drives wing flap)
   const birdPos = new Float32Array([
@@ -1372,13 +1688,14 @@ function createSharedChunkAssets(baseMaterials) {
     `
   });
 
-  // 6) Evening Valley Fireflies ShaderMaterial
+  // 6) Evening Valley Fireflies ShaderMaterial (fades down in winter)
   const fireflyMat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     uniforms: {
       uTime: windTimeUniform,
+      uWinter: snowUniforms.uWinter,
       uTwilight: { value: 0.0 },
       uFogColor: { value: new THREE.Color(WORLD_CONFIG.fogColorHex) },
       uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity }
@@ -1405,18 +1722,21 @@ function createSharedChunkAssets(baseMaterials) {
     `,
     fragmentShader: /* glsl */ `
       uniform float uTwilight;
+      uniform float uWinter;
       uniform vec3 uFogColor;
       uniform float uFogDensity;
       varying float vPulse;
       varying float vFogDepth;
       void main() {
+        float seasonVis = 1.0 - smoothstep(0.10, 0.65, uWinter);
+        if (seasonVis <= 0.01) discard;
         float d = length(gl_PointCoord - 0.5);
         if (d > 0.5) discard;
         float glow = smoothstep(0.5, 0.04, d);
         float nightBoost = mix(0.20, 1.35, smoothstep(0.0, 0.85, uTwilight));
-        vec3 col = vec3(1.18, 0.92, 0.36) * glow * vPulse * nightBoost;
+        vec3 col = vec3(1.18, 0.92, 0.36) * glow * vPulse * nightBoost * seasonVis;
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-        float alpha = glow * vPulse * nightBoost * (1.0 - clamp(fogFactor, 0.0, 0.92));
+        float alpha = glow * vPulse * nightBoost * seasonVis * (1.0 - clamp(fogFactor, 0.0, 0.92));
         gl_FragColor = vec4(col, alpha);
       }
     `
@@ -1512,11 +1832,23 @@ function createSharedChunkAssets(baseMaterials) {
   const teleInsMat = new THREE.MeshStandardMaterial({ color: 0xebe6da, roughness: 0.3, metalness: 0.1 });
   const wireMat = new THREE.LineBasicMaterial({ color: 0x1a1514, transparent: true, opacity: 0.85 });
 
-  // 9) Windmill & Pier/Rowboat Shared Materials
+  // 9) Windmill & Pier/Rowboat Shared Materials + Smooth Curved Bell Roof Cupola (no ConeGeometry)
   const windmillStoneMat = stoneMat;
   const windmillWoodMat = new THREE.MeshStandardMaterial({ color: 0x5c3c28, roughness: 0.86, metalness: 0.04 });
   const windmillSailMat = new THREE.MeshStandardMaterial({ color: 0xf0e0c2, roughness: 0.82, side: THREE.DoubleSide });
   const boatWoodMat = new THREE.MeshStandardMaterial({ color: 0x4e2d1a, roughness: 0.82, metalness: 0.04 });
+  const windmillCapGeo = new THREE.LatheGeometry(
+    [
+      new THREE.Vector2(1.56, -1.15),
+      new THREE.Vector2(1.42, -0.70),
+      new THREE.Vector2(1.02, 0.05),
+      new THREE.Vector2(0.46, 0.72),
+      new THREE.Vector2(0.14, 1.10),
+      new THREE.Vector2(0.0, 1.24)
+    ],
+    18
+  );
+  windmillCapGeo.computeVertexNormals();
 
   const lanternPostGeo = new THREE.CylinderGeometry(0.055, 0.09, 3.1, 6);
   lanternPostGeo.translate(0, 1.25, 0);
@@ -1533,6 +1865,7 @@ function createSharedChunkAssets(baseMaterials) {
     tieGeo,
     tunnelBarrelGeo,
     tunnelPortalGeo,
+    boulderGeo,
     pineTrunkGeo,
     pineCanopyGeo,
     blossomTrunkGeo,
@@ -1549,6 +1882,7 @@ function createSharedChunkAssets(baseMaterials) {
     birdGeo,
     telePoleGeo,
     teleInsGeo,
+    windmillCapGeo,
     lanternPostGeo,
     lanternBulbGeo
   ]);
@@ -1560,6 +1894,7 @@ function createSharedChunkAssets(baseMaterials) {
     ballastMat,
     sleeperMat,
     steelRailMat,
+    boulderMat,
     rockMat,
     waterMat,
     lanternGlowMat,
@@ -1596,12 +1931,15 @@ function createSharedChunkAssets(baseMaterials) {
 
   return {
     windTimeUniform,
+    snowUniforms,
     stoneMat,
     stoneTrimMat,
     darkTunnelMat,
     ballastMat,
     sleeperMat,
     steelRailMat,
+    boulderGeo,
+    boulderMat,
     rockMat,
     waterMat,
     lanternGlowMat,
@@ -1645,6 +1983,7 @@ function createSharedChunkAssets(baseMaterials) {
     windmillStoneMat,
     windmillWoodMat,
     windmillSailMat,
+    windmillCapGeo,
     boatWoodMat,
     flowerStemGeo,
     flowerStemMat,
@@ -1669,6 +2008,22 @@ function createSharedChunkAssets(baseMaterials) {
     sharedMats,
     sharedTextures
   };
+}
+
+/**
+ * Computes tight bounding box + padded bounding sphere on an InstancedMesh and enables frustum culling.
+ */
+function finalizeInstancedBounds(inst, padRadius = 3.0, overrideCenter = null, minRadius = 0.0) {
+  inst.instanceMatrix.needsUpdate = true;
+  if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+  inst.computeBoundingBox();
+  inst.computeBoundingSphere();
+  if (inst.boundingSphere) {
+    if (overrideCenter) inst.boundingSphere.center.copy(overrideCenter);
+    inst.boundingSphere.radius = Math.max(inst.boundingSphere.radius, minRadius) + padRadius;
+  }
+  inst.frustumCulled = true;
+  return inst;
 }
 
 /**
@@ -1697,7 +2052,7 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
   const placedHouses = [];
   const fenceTransforms = [];
 
-  if (biome === 'town' || biome === 'valley') {
+  if (biome === 'town' || isGroundBiome(biome)) {
     for (let f = 0; f < 50; f++) {
       const localZ = 62.0 - f * 2.54;
       const trackZ = zCenter + localZ;
@@ -1706,20 +2061,21 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
       const cy = Math.cos(yaw);
       const sy = Math.sin(yaw);
 
-      const fenceOffsets = biome === 'town' ? [3.75, 10.2] : [3.85];
+      const fenceOffsets = biome === 'town' ? [4.25, 10.4] : [4.35];
       for (const side of [-1, 1]) {
+        if (biome === 'plains' && side === 1 && f % 3 !== 0) continue; // Keep plains horizon airy
         for (const fOff of fenceOffsets) {
           const lx = side * fOff;
           const fx = tx + cy * lx;
           const fz = localZ - sy * lx;
           const fTrackZ = zCenter + fz;
-          if (!isTrackOrRiverClear(fx, fTrackZ, 3.5, 19.6)) continue;
+          if (!isTrackOrRiverClear(fx, fTrackZ, 3.85, 19.6)) continue;
 
           const fy = getEndlessCanyonElevation(fx, fTrackZ);
           if (fy > WORLD_CONFIG.riverY + 2.5 && fy > -4.8 && fy < 5.5) {
             getCanyonAnalyticalNormal(fx, fTrackZ, nTmp);
             if (nTmp.y > 0.54) {
-              dummy.position.set(fx, fy - 0.08, fz);
+              dummy.position.set(fx, fy - 0.16, fz);
               dummy.rotation.set(0, yaw, 0);
               dummy.scale.setScalar(1.0);
               dummy.updateMatrix();
@@ -1809,12 +2165,11 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
         colorTmp.setHSL(0.09 + colorSeed * 0.03, 0.22, 0.78 + colorSeed * 0.15);
         upperInst.setColorAt(i, colorTmp);
       }
-      plinthInst.instanceMatrix.needsUpdate = true;
-      upperInst.instanceMatrix.needsUpdate = true;
-      if (upperInst.instanceColor) upperInst.instanceColor.needsUpdate = true;
-      timberInst.instanceMatrix.needsUpdate = true;
-      roofInst.instanceMatrix.needsUpdate = true;
-      winInst.instanceMatrix.needsUpdate = true;
+      finalizeInstancedBounds(plinthInst, 2.0);
+      finalizeInstancedBounds(upperInst, 2.0);
+      finalizeInstancedBounds(timberInst, 2.0);
+      finalizeInstancedBounds(roofInst, 2.0);
+      finalizeInstancedBounds(winInst, 2.0);
       group.add(plinthInst, upperInst, timberInst, roofInst, winInst);
     }
 
@@ -1825,8 +2180,8 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
         postInst.setMatrixAt(i, lanternTransforms[i]);
         bulbInst.setMatrixAt(i, lanternTransforms[i]);
       }
-      postInst.instanceMatrix.needsUpdate = true;
-      bulbInst.instanceMatrix.needsUpdate = true;
+      finalizeInstancedBounds(postInst, 1.5);
+      finalizeInstancedBounds(bulbInst, 1.5);
       group.add(postInst, bulbInst);
     }
   }
@@ -1838,27 +2193,42 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
     for (let i = 0; i < fenceTransforms.length; i++) {
       fenceInst.setMatrixAt(i, fenceTransforms[i]);
     }
-    fenceInst.instanceMatrix.needsUpdate = true;
+    finalizeInstancedBounds(fenceInst, 1.5);
     group.add(fenceInst);
   }
 
-  // --- 2A. Organic Clustered Alpine Pines (clear of +X camera corridor dx in [-0.5..+29.5]) ---
-  const targetPines = biome === 'valley' ? 185 : biome === 'town' ? 95 : valleyTownWeight > 0.15 ? 60 : 28;
+  // --- 2A. Organic Clustered Alpine Pines (clear of +X camera corridor dx in [-0.5..+32.5]) ---
+  const targetPines =
+    biome === 'woodland'
+      ? 215
+      : biome === 'plateau'
+        ? 105
+        : biome === 'riverside'
+          ? 70
+          : biome === 'plains'
+            ? 18
+            : biome === 'town'
+              ? 95
+              : valleyTownWeight > 0.15
+                ? 48
+                : 24;
   const pineSamples = [];
   const pineColorLow = new THREE.Color(0x214d24);
   const pineColorHigh = new THREE.Color(0x366d2e);
-  const maxAttempts = targetPines * 4;
+  const maxAttempts = targetPines * 5;
   for (let i = 0; i < maxAttempts && pineSamples.length < targetPines; i++) {
     const isEastRidge = hash2(chunkIndex * 41 + i, 1.3) > 0.68;
     const localZ = (hash2(chunkIndex * 29, i * 2.1) - 0.5) * 120.0;
     const trackZ = zCenter + localZ;
     const tx = getTrackCenterX(trackZ);
+    const minDistNeg = biome === 'plains' ? 38.0 : 6.2;
+    const minDistPos = biome === 'plains' ? 48.0 : 33.0;
     const dx = isEastRidge
-      ? 29.8 + hash2(i * 1.7, chunkIndex * 13) * 62.0
-      : -(5.8 + Math.pow(hash2(i * 1.7, chunkIndex * 13), 0.85) * 82.0);
+      ? minDistPos + hash2(i * 1.7, chunkIndex * 13) * 62.0
+      : -(minDistNeg + Math.pow(hash2(i * 1.7, chunkIndex * 13), 0.85) * 82.0);
     const px = tx + dx;
 
-    if (dx >= -0.5 && dx < 29.5) continue;
+    if (dx >= -0.5 && dx < 32.5) continue;
     if (!isTrackOrRiverClear(px, trackZ, 5.4, 20.5)) continue;
 
     const bw = getBiomeWeights(trackZ);
@@ -1907,14 +2277,26 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
       canopyInst.setMatrixAt(i, pineSamples[i].matrix);
       canopyInst.setColorAt(i, pineSamples[i].color);
     }
-    trunkInst.instanceMatrix.needsUpdate = true;
-    canopyInst.instanceMatrix.needsUpdate = true;
-    if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
+    finalizeInstancedBounds(trunkInst, 4.5);
+    finalizeInstancedBounds(canopyInst, 4.5);
     group.add(trunkInst, canopyInst);
   }
 
-  // --- 2B. Blooming Valley & Town Blossom Trees (clear of +X camera corridor dx in [-0.5..+29.5]) ---
-  const targetBlossoms = biome === 'valley' ? 78 : biome === 'town' ? 46 : valleyTownWeight > 0.25 ? 24 : 0;
+  // --- 2B. Blooming Valley & Woodland Blossom Trees (clear of +X camera corridor dx in [-0.5..+32.5]) ---
+  const targetBlossoms =
+    biome === 'plateau'
+      ? 68
+      : biome === 'woodland'
+        ? 58
+        : biome === 'riverside'
+          ? 44
+          : biome === 'town'
+            ? 46
+            : biome === 'plains'
+              ? 8
+              : valleyTownWeight > 0.25
+                ? 20
+                : 0;
   if (targetBlossoms > 0) {
     const blossomPalette = [
       new THREE.Color(0xf6a5b8),
@@ -1923,17 +2305,19 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
       new THREE.Color(0x4c8f38)
     ];
     const blossomSamples = [];
-    const maxBlossomTries = targetBlossoms * 4;
+    const maxBlossomTries = targetBlossoms * 5;
     for (let i = 0; i < maxBlossomTries && blossomSamples.length < targetBlossoms; i++) {
       const isEastRidge = hash2(chunkIndex * 71 + i, 5.2) > 0.72;
       const localZ = (hash2(chunkIndex * 37, i * 3.3) - 0.5) * 118.0;
       const trackZ = zCenter + localZ;
+      const minBPos = biome === 'plains' ? 46.0 : 33.2;
+      const minBNeg = biome === 'plains' ? 40.0 : 6.4;
       const dx = isEastRidge
-        ? 30.0 + hash2(i * 2.9, chunkIndex * 19) * 38.0
-        : -(6.4 + Math.pow(hash2(i * 2.9, chunkIndex * 19), 0.92) * 52.0);
+        ? minBPos + hash2(i * 2.9, chunkIndex * 19) * 38.0
+        : -(minBNeg + Math.pow(hash2(i * 2.9, chunkIndex * 19), 0.92) * 52.0);
       const bx = getTrackCenterX(trackZ) + dx;
 
-      if (dx >= -0.5 && dx < 29.5) continue;
+      if (dx >= -0.5 && dx < 32.5) continue;
       if (!isTrackOrRiverClear(bx, trackZ, 5.8, 20.5)) continue;
 
       const bw = getBiomeWeights(trackZ);
@@ -1980,23 +2364,71 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
         bCanopyInst.setMatrixAt(i, blossomSamples[i].matrix);
         bCanopyInst.setColorAt(i, blossomSamples[i].color);
       }
-      bTrunkInst.instanceMatrix.needsUpdate = true;
-      bCanopyInst.instanceMatrix.needsUpdate = true;
-      if (bCanopyInst.instanceColor) bCanopyInst.instanceColor.needsUpdate = true;
+      finalizeInstancedBounds(bTrunkInst, 4.5);
+      finalizeInstancedBounds(bCanopyInst, 4.5);
       group.add(bTrunkInst, bCanopyInst);
     }
   }
 
-  // --- 3A. Wind-Swaying GLSL Meadow Grass Tufts (~1,400 in valley, ~520 in town) ---
-  const targetGrass = biome === 'valley' ? 1400 : biome === 'town' ? 520 : valleyTownWeight > 0.25 ? 280 : 0;
+  // --- 2C. Sculpted Smooth-Welded Boulders & Outcrops (InstancedMesh) ---
+  const targetBoulders = biome === 'canyon' ? 32 : biome === 'riverside' ? 36 : biome === 'woodland' ? 28 : 14;
+  const boulderMatrices = [];
+  for (let i = 0; i < targetBoulders * 3 && boulderMatrices.length < targetBoulders; i++) {
+    const side = hash2(i * 3.7, chunkIndex * 29) > 0.5 ? 1 : -1;
+    const localZ = (hash2(chunkIndex * 19, i * 4.3) - 0.5) * 120.0;
+    const trackZ = zCenter + localZ;
+    const tx = getTrackCenterX(trackZ);
+    const dx = side * (6.2 + hash2(i * 5.1, chunkIndex * 11) * 62.0);
+    if (dx >= -0.5 && dx < 32.0) continue;
+    const bx = tx + dx;
+    if (!isTrackOrRiverClear(bx, trackZ, 5.2, 16.5)) continue;
+    const by = getEndlessCanyonElevation(bx, trackZ);
+    if (by <= WORLD_CONFIG.riverY + 0.6 || by > 24.0) continue;
+    getCanyonAnalyticalNormal(bx, trackZ, nTmp);
+    if (nTmp.y < 0.45) continue;
+
+    const sx = 0.65 + hash2(i * 2.1, chunkIndex) * 1.45;
+    const sy = 0.45 + hash2(chunkIndex, i * 3.9) * 0.95;
+    const sz = 0.65 + hash2(i * 6.7, chunkIndex) * 1.35;
+    dummy.position.set(bx, by - sy * 0.35, localZ);
+    dummy.rotation.set((hash2(i, 7.1) - 0.5) * 0.25, hash2(i, 13.7) * Math.PI * 2.0, (hash2(i, 21.3) - 0.5) * 0.25);
+    dummy.scale.set(sx, sy, sz);
+    dummy.updateMatrix();
+    boulderMatrices.push(dummy.matrix.clone());
+  }
+  if (boulderMatrices.length > 0) {
+    const boulderInst = new THREE.InstancedMesh(assets.boulderGeo, assets.boulderMat, boulderMatrices.length);
+    boulderInst.castShadow = true;
+    boulderInst.receiveShadow = true;
+    for (let i = 0; i < boulderMatrices.length; i++) boulderInst.setMatrixAt(i, boulderMatrices[i]);
+    finalizeInstancedBounds(boulderInst, 2.0);
+    group.add(boulderInst);
+  }
+
+  // --- 3A. Wind-Swaying GLSL Meadow Grass Tufts ---
+  const targetGrass =
+    biome === 'plateau'
+      ? 1450
+      : biome === 'plains'
+        ? 1150
+        : biome === 'riverside'
+          ? 960
+          : biome === 'woodland'
+            ? 740
+            : biome === 'town'
+              ? 520
+              : valleyTownWeight > 0.25
+                ? 240
+                : 0;
   if (targetGrass > 0) {
     const grassSamples = [];
     const maxGrassTries = targetGrass * 3;
+    const maxSpread = biome === 'plains' ? 76.0 : 54.0;
     for (let i = 0; i < maxGrassTries && grassSamples.length < targetGrass; i++) {
       const side = hash2(i * 2.1, chunkIndex * 43) > 0.5 ? 1 : -1;
       const localZ = (hash2(i * 3.9, chunkIndex * 61) - 0.5) * 124.0;
       const trackZ = zCenter + localZ;
-      const gx = getTrackCenterX(trackZ) + side * (3.9 + Math.pow(hash2(chunkIndex * 23, i * 1.9), 1.1) * 52.0);
+      const gx = getTrackCenterX(trackZ) + side * (3.9 + Math.pow(hash2(chunkIndex * 23, i * 1.9), 1.05) * maxSpread);
 
       if (!isTrackOrRiverClear(gx, trackZ, 3.85, 19.6)) continue;
 
@@ -2019,7 +2451,11 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
       dummy.updateMatrix();
 
       const shade = 0.82 + hash2(i * 2.7, chunkIndex + 3) * 0.36;
-      colorTmp.setRGB(shade, shade * 1.04, shade * 0.9);
+      if (biome === 'plains') {
+        colorTmp.setRGB(shade * 1.16, shade * 1.04, shade * 0.72);
+      } else {
+        colorTmp.setRGB(shade, shade * 1.04, shade * 0.9);
+      }
       grassSamples.push({ matrix: dummy.matrix.clone(), color: colorTmp.clone() });
     }
 
@@ -2031,14 +2467,26 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
         grassInst.setMatrixAt(i, grassSamples[i].matrix);
         grassInst.setColorAt(i, grassSamples[i].color);
       }
-      grassInst.instanceMatrix.needsUpdate = true;
-      if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+      finalizeInstancedBounds(grassInst, 3.5);
       group.add(grassInst);
     }
   }
 
   // --- 3B. Delicate Wildflowers (~0.65x scale nestled in swaying grass) ---
-  const targetFlowers = biome === 'valley' ? 880 : biome === 'town' ? 320 : valleyTownWeight > 0.22 ? 200 : 0;
+  const targetFlowers =
+    biome === 'plateau'
+      ? 1020
+      : biome === 'riverside'
+        ? 440
+        : biome === 'plains'
+          ? 240
+          : biome === 'woodland'
+            ? 200
+            : biome === 'town'
+              ? 320
+              : valleyTownWeight > 0.22
+                ? 180
+                : 0;
   if (targetFlowers > 0) {
     const flowerPalette = [
       new THREE.Color(0xffad14),
@@ -2090,16 +2538,15 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
         bloomInst.setMatrixAt(i, flowerSamples[i].matrix);
         bloomInst.setColorAt(i, flowerSamples[i].color);
       }
-      stemInst.instanceMatrix.needsUpdate = true;
-      bloomInst.instanceMatrix.needsUpdate = true;
-      if (bloomInst.instanceColor) bloomInst.instanceColor.needsUpdate = true;
+      finalizeInstancedBounds(stemInst, 2.0);
+      finalizeInstancedBounds(bloomInst, 2.0);
       group.add(stemInst, bloomInst);
     }
   }
 
   // --- 3C. Drifting Valley Blossom Petals ---
-  if (biome === 'valley' || biome === 'town') {
-    const petalCount = biome === 'valley' ? 260 : 140;
+  if (biome === 'plateau' || biome === 'riverside' || biome === 'woodland' || biome === 'town') {
+    const petalCount = biome === 'plateau' ? 240 : biome === 'town' ? 140 : 120;
     const pPos = new Float32Array(petalCount * 3);
     const pSeed = new Float32Array(petalCount);
     const pCol = new Float32Array(petalCount * 3);
@@ -2130,7 +2577,12 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
     petalGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
     petalGeo.setAttribute('aSeed', new THREE.BufferAttribute(pSeed, 1));
     petalGeo.setAttribute('aColor', new THREE.BufferAttribute(pCol, 3));
-    group.add(new THREE.Points(petalGeo, assets.petalMat));
+    petalGeo.computeBoundingBox();
+    petalGeo.computeBoundingSphere();
+    if (petalGeo.boundingSphere) petalGeo.boundingSphere.radius += 10.0;
+    const petalPoints = new THREE.Points(petalGeo, assets.petalMat);
+    petalPoints.frustumCulled = true;
+    group.add(petalPoints);
   }
 
   // --- 4. Roadside Wooden Telegraph Poles & Sagging Catenary Wires (-X shoulder, 30m pitch, skip tunnels) ---
@@ -2210,23 +2662,26 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
       poleInst.setMatrixAt(i, poleMatrices[i]);
       insInst.setMatrixAt(i, poleMatrices[i]);
     }
-    poleInst.instanceMatrix.needsUpdate = true;
-    insInst.instanceMatrix.needsUpdate = true;
+    finalizeInstancedBounds(poleInst, 2.0);
+    finalizeInstancedBounds(insInst, 2.0);
     group.add(poleInst, insInst);
   }
   if (wirePoints.length > 0) {
     const wireGeo = new THREE.BufferGeometry();
     wireGeo.setAttribute('position', new THREE.Float32BufferAttribute(wirePoints, 3));
-    group.add(new THREE.LineSegments(wireGeo, assets.wireMat));
+    wireGeo.computeBoundingBox();
+    wireGeo.computeBoundingSphere();
+    const wireSeg = new THREE.LineSegments(wireGeo, assets.wireMat);
+    wireSeg.frustumCulled = true;
+    group.add(wireSeg);
   }
 
   // --- 5. Soaring Bird Flocks (InstancedMesh with GLSL Wing Flapping) ---
-  if (biome === 'canyon' || biome === 'valley' || biome === 'town') {
-    const birdCount = biome === 'valley' ? 24 : 18;
+  if (biome === 'canyon' || isGroundBiome(biome) || biome === 'town') {
+    const birdCount = biome === 'plains' || biome === 'plateau' ? 24 : 18;
     const flockGeo = assets.birdGeo.clone();
     const orbitSeeds = new Float32Array(birdCount);
     const birdInst = new THREE.InstancedMesh(flockGeo, assets.birdMat, birdCount);
-    birdInst.frustumCulled = false;
     const flockCenterX = getTrackCenterX(zCenter) - 18.0 + (hash2(chunkIndex, 5.5) - 0.5) * 32.0;
     const flockCenterZ = (hash2(chunkIndex, 9.9) - 0.5) * 44.0;
     const flockBaseY = 21.0 + hash2(chunkIndex, 14.2) * 18.0;
@@ -2246,14 +2701,19 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
       birdInst.setMatrixAt(b, dummy.matrix);
       orbitSeeds[b] = hash2(b * 7.7, chunkIndex + 19);
     }
-    birdInst.instanceMatrix.needsUpdate = true;
     flockGeo.setAttribute('aOrbitSeed', new THREE.InstancedBufferAttribute(orbitSeeds, 1));
+    finalizeInstancedBounds(
+      birdInst,
+      22.0,
+      new THREE.Vector3(flockCenterX, flockBaseY, flockCenterZ),
+      33.0
+    );
     group.add(birdInst);
   }
 
   // --- 6. Evening Valley Fireflies ---
-  if (biome === 'valley' || biome === 'town') {
-    const fireflyCount = biome === 'valley' ? 210 : 120;
+  if (isGroundBiome(biome) || biome === 'town') {
+    const fireflyCount = biome === 'plateau' || biome === 'riverside' ? 210 : 120;
     const fPos = new Float32Array(fireflyCount * 3);
     const fSeed = new Float32Array(fireflyCount);
     for (let i = 0; i < fireflyCount; i++) {
@@ -2269,7 +2729,12 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
     const fGeo = new THREE.BufferGeometry();
     fGeo.setAttribute('position', new THREE.BufferAttribute(fPos, 3));
     fGeo.setAttribute('aSeed', new THREE.BufferAttribute(fSeed, 1));
-    group.add(new THREE.Points(fGeo, assets.fireflyMat));
+    fGeo.computeBoundingBox();
+    fGeo.computeBoundingSphere();
+    if (fGeo.boundingSphere) fGeo.boundingSphere.radius += 4.0;
+    const fPoints = new THREE.Points(fGeo, assets.fireflyMat);
+    fPoints.frustumCulled = true;
+    group.add(fPoints);
   }
 
   // --- 7. Unique Seeded Landmarks (Waterfall, Turning Windmills, Lakeside Pier & Bobbing Rowboat) ---
@@ -2321,7 +2786,12 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
     wfGeo.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
     wfGeo.setAttribute('uv', new THREE.Float32BufferAttribute(wUv, 2));
     wfGeo.setIndex(wIdx);
-    group.add(new THREE.Mesh(wfGeo, assets.waterfallMat));
+    wfGeo.computeVertexNormals();
+    wfGeo.computeBoundingBox();
+    wfGeo.computeBoundingSphere();
+    const wfMesh = new THREE.Mesh(wfGeo, assets.waterfallMat);
+    wfMesh.frustumCulled = true;
+    group.add(wfMesh);
 
     // Frothy splash spray ring at waterfall plunge pool
     const sprayGeo = new THREE.CylinderGeometry(5.2, 6.8, 2.8, 16, 1, true);
@@ -2330,9 +2800,9 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
     group.add(sprayMesh);
   }
 
-  // 7B) Turning Alpine Wooden Windmill (on Chunk 1 -X hillside + ~52% of valley chunks)
-  if (biome === 'valley' && (chunkIndex === 1 || hash2(chunkIndex, 57.2) < 0.52)) {
-    const wmLocalZ = chunkIndex === 1 ? -14.0 : (hash2(chunkIndex, 41.2) - 0.5) * 68.0;
+  // 7B) Turning Alpine Wooden Windmill (on Chunk 4 plateau / meadows)
+  if ((biome === 'plateau' || biome === 'riverside') && (chunkIndex === 4 || hash2(chunkIndex, 57.2) < 0.45)) {
+    const wmLocalZ = chunkIndex === 4 ? -14.0 : (hash2(chunkIndex, 41.2) - 0.5) * 68.0;
     const wmTrackZ = zCenter + wmLocalZ;
     const txWm = getTrackCenterX(wmTrackZ);
     const xRivWm = getEndlessRiverX(wmTrackZ);
@@ -2355,19 +2825,19 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
       wmGroup.position.set(finalWmX, wmY - 0.2, wmLocalZ);
       wmGroup.rotation.y = Math.PI * 0.42; // Face sails prominently toward track & follow camera
 
-      const plinth = new THREE.Mesh(new THREE.CylinderGeometry(1.85, 2.45, 3.6, 8), assets.windmillStoneMat);
+      const plinth = new THREE.Mesh(new THREE.CylinderGeometry(1.85, 2.45, 3.6, 10), assets.windmillStoneMat);
       plinth.position.y = 0.4;
       plinth.castShadow = true;
       plinth.receiveShadow = true;
       wmGroup.add(plinth);
 
-      const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.80, 5.2, 8), assets.windmillWoodMat);
+      const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.80, 5.2, 10), assets.windmillWoodMat);
       tower.position.y = 4.6;
       tower.castShadow = true;
       tower.receiveShadow = true;
       wmGroup.add(tower);
 
-      const cap = new THREE.Mesh(new THREE.ConeGeometry(1.52, 2.35, 8), assets.houseRoofMat);
+      const cap = new THREE.Mesh(assets.windmillCapGeo, assets.houseRoofMat);
       cap.position.y = 8.25;
       cap.castShadow = true;
       wmGroup.add(cap);
@@ -2409,8 +2879,8 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
     }
   }
 
-  // 7C) Lakeside Wooden Pier & Gently Bobbing Rowboat (Chunk 1 + ~35% of valley/canyon river bends)
-  if ((biome === 'valley' || biome === 'canyon') && (chunkIndex === 1 || hash2(chunkIndex, 83.1) < 0.35)) {
+  // 7C) Lakeside Wooden Pier & Gently Bobbing Rowboat (Chunk 1 lakeside + ~45% of riverside/canyon bends)
+  if ((biome === 'riverside' || biome === 'canyon') && (chunkIndex === 1 || hash2(chunkIndex, 83.1) < 0.42)) {
     const pierLocalZ = chunkIndex === 1 ? 22.0 : (hash2(chunkIndex, 27.9) - 0.5) * 64.0;
     const pierTrackZ = zCenter + pierLocalZ;
     const xRiv = getEndlessRiverX(pierTrackZ);
@@ -2491,14 +2961,14 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
 
   const dummy = new THREE.Object3D();
 
-  // 1. Seamless 128m Multi-Biome Terrain Strip centered around curved track spine (width = 340m)
-  const terrainW = 340.0;
-  const segX = 160;
+  // 1. Seamless 128m Multi-Biome Terrain Strip centered around curved track spine (480m wide, dense ~16cm berm sampling near track)
+  const segX = 180;
   const segZ = 72;
   const tPos = [];
   const tNorm = [];
   const tUv = [];
   const tBiome = [];
+  const tSubBiome = [];
   const tIdx = [];
   const nTmp = new THREE.Vector3();
 
@@ -2508,10 +2978,13 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
     const trackZ = zCenter + localZ;
     const tx = getTrackCenterX(trackZ);
     const bw = getBiomeWeights(trackZ);
+    const sb = getSubBiomeWeights(trackZ);
 
     for (let ix = 0; ix <= segX; ix++) {
       const ux = ix / segX;
-      const x = tx - terrainW * 0.5 + ux * terrainW;
+      const su = ux * 2.0 - 1.0;
+      const dx = Math.sign(su) * (Math.abs(su) * 14.0 + Math.pow(Math.abs(su), 2.35) * 226.0);
+      const x = tx + dx;
       const y = getEndlessCanyonElevation(x, trackZ);
       getCanyonAnalyticalNormal(x, trackZ, nTmp);
 
@@ -2519,6 +2992,7 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
       tNorm.push(nTmp.x, nTmp.y, nTmp.z);
       tUv.push(ux, vz);
       tBiome.push(bw[0], bw[1], bw[2]);
+      tSubBiome.push(sb[0], sb[1]);
     }
   }
   for (let iz = 0; iz < segZ; iz++) {
@@ -2535,10 +3009,14 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
   terrainGeo.setAttribute('normal', new THREE.Float32BufferAttribute(tNorm, 3));
   terrainGeo.setAttribute('uv', new THREE.Float32BufferAttribute(tUv, 2));
   terrainGeo.setAttribute('aBiome', new THREE.Float32BufferAttribute(tBiome, 3));
+  terrainGeo.setAttribute('aSubBiome', new THREE.Float32BufferAttribute(tSubBiome, 2));
   terrainGeo.setIndex(tIdx);
+  terrainGeo.computeBoundingBox();
+  terrainGeo.computeBoundingSphere();
 
   const terrainMesh = new THREE.Mesh(terrainGeo, assets.rockMat);
   terrainMesh.receiveShadow = true;
+  terrainMesh.frustumCulled = true;
   group.add(terrainMesh);
 
   // 2. Seamless Winding River Ribbon Strip
@@ -2575,15 +3053,20 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
   riverGeo.setAttribute('uv', new THREE.Float32BufferAttribute(rUv, 2));
   riverGeo.setIndex(rIdx);
   riverGeo.computeVertexNormals();
-  group.add(new THREE.Mesh(riverGeo, assets.waterMat));
+  riverGeo.computeBoundingBox();
+  riverGeo.computeBoundingSphere();
+  const riverMesh = new THREE.Mesh(riverGeo, assets.waterMat);
+  riverMesh.frustumCulled = true;
+  group.add(riverMesh);
 
   // 3. Curved Track Deck: Curved Ballast, 200 Tangent-Aligned Oak Ties, and Curved Steel Rails
   const trackSegZ = 64;
-  const ballastMesh = new THREE.Mesh(
-    buildCurvedTrackStripGeo(assets.ballastProfile, 64.0, -64.0, trackSegZ, zCenter, 0.85),
-    assets.ballastMat
-  );
+  const ballastGeo = buildCurvedTrackStripGeo(assets.ballastProfile, 64.0, -64.0, trackSegZ, zCenter, 0.85);
+  ballastGeo.computeBoundingBox();
+  ballastGeo.computeBoundingSphere();
+  const ballastMesh = new THREE.Mesh(ballastGeo, assets.ballastMat);
   ballastMesh.receiveShadow = true;
+  ballastMesh.frustumCulled = true;
   group.add(ballastMesh);
 
   const tieCount = 200;
@@ -2600,16 +3083,17 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
     dummy.updateMatrix();
     tieInst.setMatrixAt(i, dummy.matrix);
   }
-  tieInst.instanceMatrix.needsUpdate = true;
+  finalizeInstancedBounds(tieInst, 1.5);
   group.add(tieInst);
 
   for (const prof of [assets.leftRailProfile, assets.rightRailProfile]) {
-    const rail = new THREE.Mesh(
-      buildCurvedTrackStripGeo(prof, 64.0, -64.0, trackSegZ, zCenter, 0.5),
-      assets.steelRailMat
-    );
+    const railGeo = buildCurvedTrackStripGeo(prof, 64.0, -64.0, trackSegZ, zCenter, 0.5);
+    railGeo.computeBoundingBox();
+    railGeo.computeBoundingSphere();
+    const rail = new THREE.Mesh(railGeo, assets.steelRailMat);
     rail.castShadow = true;
     rail.receiveShadow = true;
+    rail.frustumCulled = true;
     group.add(rail);
   }
 
@@ -2866,7 +3350,7 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
     spInst.castShadow = true;
     spInst.receiveShadow = true;
     for (let i = 0; i < spandrelMatrices.length; i++) spInst.setMatrixAt(i, spandrelMatrices[i]);
-    spInst.instanceMatrix.needsUpdate = true;
+    finalizeInstancedBounds(spInst, 2.5);
     group.add(spInst);
   }
   if (voussoirMatrices.length > 0) {
@@ -2874,7 +3358,7 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
     vInst.castShadow = true;
     vInst.receiveShadow = true;
     for (let i = 0; i < voussoirMatrices.length; i++) vInst.setMatrixAt(i, voussoirMatrices[i]);
-    vInst.instanceMatrix.needsUpdate = true;
+    finalizeInstancedBounds(vInst, 2.0);
     group.add(vInst);
   }
   if (keystoneMatrices.length > 0) {
@@ -2882,12 +3366,23 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
     kInst.castShadow = true;
     kInst.receiveShadow = true;
     for (let i = 0; i < keystoneMatrices.length; i++) kInst.setMatrixAt(i, keystoneMatrices[i]);
-    kInst.instanceMatrix.needsUpdate = true;
+    finalizeInstancedBounds(kInst, 2.0);
     group.add(kInst);
   }
 
   // 5. Biome Props, Telegraph Poles, Birds, Fireflies & Seeded Landmarks
   const animatedLandmarks = populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, group);
+
+  // Ensure every chunk mesh/line/points has computed boundingSphere & frustumCulled = true
+  group.traverse((obj) => {
+    if (obj.isMesh || obj.isPoints || obj.isLine || obj.isLineSegments) {
+      if (obj.geometry && !obj.geometry.boundingSphere) {
+        obj.geometry.computeBoundingBox();
+        obj.geometry.computeBoundingSphere();
+      }
+      obj.frustumCulled = true;
+    }
+  });
 
   const sharedFilter = {
     geometries: assets.sharedGeos,
@@ -2907,22 +3402,123 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
           obj.dispose();
         }
       });
+      animatedLandmarks.length = 0;
+      group.clear();
     }
   };
+}
+
+/**
+ * Soft Atmospheric GPU Snowfall Particle System (110m x 44m x 130m floating-origin volume).
+ * Renders ~2000 flakes on PC and ~900 on mobile; fades smoothly with uWinter.
+ */
+function createSnowfallParticles(isMobile = false) {
+  const count = isMobile ? 900 : 2000;
+  const volW = 110.0;
+  const volH = 44.0;
+  const volD = 130.0;
+
+  const positions = new Float32Array(count * 3);
+  const seeds = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    positions[i * 3] = (hash2(i * 1.37, 11.4) - 0.5) * volW;
+    positions[i * 3 + 1] = -14.0 + hash2(i * 2.91, 27.8) * volH;
+    positions[i * 3 + 2] = (hash2(i * 4.13, 53.2) - 0.5) * volD;
+    seeds[i] = hash2(i * 7.19, 89.3);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uTravelZ: { value: 0 },
+      uWinter: { value: 0 },
+      uFogColor: { value: new THREE.Color(WORLD_CONFIG.fogColorHex) },
+      uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity }
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uTravelZ;
+      uniform float uWinter;
+      attribute float aSeed;
+      varying float vAlpha;
+      varying float vFogDepth;
+
+      void main() {
+        vec3 p = position;
+        float fallSpeed = 2.6 + aSeed * 1.9;
+        float driftX = sin(uTime * (0.75 + aSeed * 0.55) + aSeed * 31.0) * 2.2;
+        float driftZ = cos(uTime * (0.62 + aSeed * 0.48) + aSeed * 19.0) * 1.8;
+
+        p.x = mod(p.x + driftX + 55.0, 110.0) - 55.0;
+        p.y = mod(p.y - uTime * fallSpeed + 14.0, 44.0) - 14.0;
+        p.z = mod(p.z + driftZ - uTravelZ * 0.65 + 65.0, 130.0) - 65.0;
+
+        float inDiningShell =
+          step(abs(p.x), 2.35) *
+          step(-0.6, p.y) * step(p.y, 3.35) *
+          step(abs(p.z), 8.6);
+
+        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        vFogDepth = -mvPos.z;
+        float distFade = smoothstep(2.2, 7.5, vFogDepth) * (1.0 - smoothstep(42.0, 74.0, vFogDepth));
+        float seasonFade = smoothstep(0.03, 0.52, uWinter);
+        vAlpha = distFade * seasonFade * (1.0 - inDiningShell) * (0.52 + aSeed * 0.42);
+        gl_PointSize = clamp((155.0 / max(1.0, vFogDepth)) * (0.65 + aSeed * 0.75) * (1.0 - inDiningShell), 1.5, 9.5);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      varying float vAlpha;
+      varying float vFogDepth;
+
+      void main() {
+        if (vAlpha <= 0.005) discard;
+        float d = length(gl_PointCoord - 0.5);
+        if (d > 0.5) discard;
+        float soft = pow(smoothstep(0.5, 0.04, d), 1.35);
+        vec3 snowTint = mix(vec3(0.88, 0.93, 1.00), vec3(1.00, 0.99, 1.00), smoothstep(0.28, 0.0, d));
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+        vec3 col = mix(snowTint, uFogColor, clamp(fogFactor * 0.65, 0.0, 0.75));
+        gl_FragColor = vec4(col, soft * vAlpha);
+      }
+    `
+  });
+
+  const points = new THREE.Points(geo, mat);
+  points.name = 'AtmosphericSnowfall';
+  geo.boundingBox = new THREE.Box3(
+    new THREE.Vector3(-56.0, -15.0, -66.0),
+    new THREE.Vector3(56.0, 31.0, 66.0)
+  );
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 8.0, 0), 92.0);
+  points.frustumCulled = true;
+  points.visible = false;
+  return { points, mat };
 }
 
 /**
  * Endless Curved World Streamer using Floating Origin anchored to Hero Dining Car:
  * worldGroup.position.set(-getTrackCenterX(-distanceMeters), 0, distanceMeters).
  */
-export function createEndlessWorld(baseMaterials, stationSystem) {
+export function createEndlessWorld(baseMaterials, stationSystem, { isMobile = false, initialDistanceMeters = 0 } = {}) {
   const worldGroup = new THREE.Group();
   worldGroup.name = 'EndlessWorld';
 
   stationSystem?.setScheduleProvider?.(getUpcomingStationMeta);
 
   const assets = createSharedChunkAssets(baseMaterials);
+  const snowfall = createSnowfallParticles(isMobile);
+  worldGroup.add(snowfall.points);
   const activeChunks = new Map();
+  let disposedChunksCount = 0;
 
   function ensureChunksAround(distanceMeters) {
     const currentChunk = Math.floor((64.0 + distanceMeters) / CHUNK_LENGTH);
@@ -2935,6 +3531,7 @@ export function createEndlessWorld(baseMaterials, stationSystem) {
         stationSystem?.unregisterStation(idx);
         chunk.dispose();
         activeChunks.delete(idx);
+        disposedChunksCount += 1;
       }
     }
 
@@ -2947,24 +3544,45 @@ export function createEndlessWorld(baseMaterials, stationSystem) {
     }
   }
 
-  ensureChunksAround(0);
+  ensureChunksAround(initialDistanceMeters);
 
   return {
     worldGroup,
+    getChunkStats: () => ({
+      activeChunks: activeChunks.size,
+      disposedChunks: disposedChunksCount
+    }),
     update(elapsedTime, distanceMeters, fogDensity, dayState = null) {
       const heroTrackZ = -distanceMeters;
       const heroX = getTrackCenterX(heroTrackZ);
       worldGroup.position.set(-heroX, 0, distanceMeters);
+      snowfall.points.position.set(heroX, 0, -distanceMeters);
       ensureChunksAround(distanceMeters);
 
+      // Floating-origin track slope + curvature near Z = 0 for curved window-spill illumination
+      const slope0 = getTrackSlope(heroTrackZ);
+      const curv0 = (getTrackSlope(heroTrackZ + 1.0) - getTrackSlope(heroTrackZ - 1.0)) * 0.5;
+
       assets.windTimeUniform.value = elapsedTime;
+      assets.snowUniforms.uWorldXOffset.value = heroX;
+      assets.snowUniforms.uWorldZOffset.value = distanceMeters;
+      assets.snowUniforms.uTrackCurveParams.value.set(slope0, curv0, 0);
+
       assets.rockMat.uniforms.uWorldXOffset.value = heroX;
       assets.rockMat.uniforms.uWorldZOffset.value = distanceMeters;
+      assets.rockMat.uniforms.uTime.value = elapsedTime;
+      assets.rockMat.uniforms.uTrackCurveParams.value.set(slope0, curv0, 0);
+
       assets.waterMat.uniforms.uWorldXOffset.value = heroX;
       assets.waterMat.uniforms.uWorldZOffset.value = distanceMeters;
+      assets.waterMat.uniforms.uTime.value = elapsedTime;
+
       assets.grassMat.uniforms.uWorldXOffset.value = heroX;
       assets.grassMat.uniforms.uWorldZOffset.value = distanceMeters;
-      assets.waterMat.uniforms.uTime.value = elapsedTime;
+      assets.grassMat.uniforms.uTrackCurveParams.value.set(slope0, curv0, 0);
+
+      snowfall.mat.uniforms.uTime.value = elapsedTime;
+      snowfall.mat.uniforms.uTravelZ.value = heroTrackZ;
 
       if (typeof fogDensity === 'number') {
         assets.rockMat.uniforms.uFogDensity.value = fogDensity;
@@ -2974,9 +3592,20 @@ export function createEndlessWorld(baseMaterials, stationSystem) {
         assets.birdMat.uniforms.uFogDensity.value = fogDensity;
         assets.fireflyMat.uniforms.uFogDensity.value = fogDensity;
         assets.waterfallMat.uniforms.uFogDensity.value = fogDensity;
+        snowfall.mat.uniforms.uFogDensity.value = fogDensity;
       }
 
       if (dayState) {
+        const w = dayState.seasonWinter ?? 0.0;
+        assets.snowUniforms.uWinter.value = w;
+        assets.rockMat.uniforms.uWinter.value = w;
+        assets.waterMat.uniforms.uWinter.value = w;
+        assets.grassMat.uniforms.uWinter.value = w;
+        assets.petalMat.uniforms.uWinter.value = w;
+        assets.fireflyMat.uniforms.uWinter.value = w;
+        snowfall.mat.uniforms.uWinter.value = w;
+        snowfall.points.visible = w > 0.015;
+
         assets.rockMat.uniforms.uSunDir.value.copy(dayState.sunDir);
         assets.rockMat.uniforms.uSunColor.value.copy(dayState.sunShaderColor);
         assets.rockMat.uniforms.uFogColor.value.copy(dayState.fogColor);
@@ -2997,6 +3626,7 @@ export function createEndlessWorld(baseMaterials, stationSystem) {
         assets.fireflyMat.uniforms.uTwilight.value = dayState.twilightFactor;
         assets.waterfallMat.uniforms.uFogColor.value.copy(dayState.fogColor);
         assets.waterfallMat.uniforms.uTwilight.value = dayState.twilightFactor;
+        snowfall.mat.uniforms.uFogColor.value.copy(dayState.fogColor);
       }
 
       for (const chunk of activeChunks.values()) {

@@ -17,10 +17,19 @@ import {
   applyRendererOptimization,
   attachPerfTelemetry,
   detectDeviceProfile,
-  optimizeSceneShadows
+  optimizeSceneShadows,
+  updateDiningInteriorVisibility
 } from './PerformansOptimizasyon.js';
 
 function init() {
+  const urlParams = new URLSearchParams(window.location.search);
+  const startPlains = urlParams.get('plains') === '1';
+  const startWinter = urlParams.get('winter') === '1';
+  const rawSeasonTime = urlParams.get('seasonTime');
+  const parsedSeasonTime = rawSeasonTime !== null ? Number.parseFloat(rawSeasonTime) : NaN;
+  const seasonTimeOffset = Number.isFinite(parsedSeasonTime) ? parsedSeasonTime : startWinter ? 1100.0 : 0.0;
+  const initialDistanceMeters = startPlains ? 195.0 : 0.0;
+
   const container = document.getElementById('app');
   const hudEl = document.getElementById('hud');
   const driveHudEl = document.getElementById('drive-hud');
@@ -52,9 +61,10 @@ function init() {
   controls.enableDamping = true;
   controls.dampingFactor = 0.06;
 
-  // Golden Hour Exterior Atmosphere
-  const atmosphere = createExteriorAtmosphere(scene);
+  // Golden Hour / Winter Exterior Atmosphere (30-min season cycle)
+  const atmosphere = createExteriorAtmosphere(scene, { seasonTimeOffset });
   setAtmosphereMode(scene, 'exterior');
+  const perfProfile = detectDeviceProfile();
 
   // Build PBR materials, lighting & post-processing (Phase 1 interior lights grouped in trainGroup)
   const materials = createCoachMaterialLibrary();
@@ -108,8 +118,11 @@ function init() {
     }
   });
 
-  // Endless Floating-Origin Canyon, Viaduct, Station Shelf & Rock Tunnel World
-  const endlessWorld = createEndlessWorld(materials, stationSystem);
+  // Endless Floating-Origin Multi-Biome Canyon/Plains, Viaduct, Station & Tunnel World
+  const endlessWorld = createEndlessWorld(materials, stationSystem, {
+    isMobile: perfProfile.isMobile,
+    initialDistanceMeters
+  });
   scene.add(endlessWorld.worldGroup);
 
   // Orient-Express Train Consist Permanently Anchored at Floating Origin Z = 0
@@ -138,14 +151,24 @@ function init() {
   trainGroup.add(exteriorTrain.group);
   scene.add(trainGroup);
 
+  let interiorHighPolyVisible = false;
+  const interiorGroups = [
+    seatsAndTables,
+    curtainsAndAcc,
+    livingDetails.group,
+    coachShell.userData.interiorDetailGroup
+  ];
+
   // PC & Mobile Performance Optimization (preserving Golden Hour sky, fog, god-rays & bloom quality)
-  const perfProfile = detectDeviceProfile();
   applyRendererOptimization(renderer, perfProfile);
   optimizeSceneShadows(scene, perfProfile);
   composer.setPixelRatio(renderer.getPixelRatio());
   composer.setSize(window.innerWidth, window.innerHeight);
   applyHalfResBloom(bloomPass, window.innerWidth, window.innerHeight, perfProfile.bloomScale);
-  const perfTelemetry = attachPerfTelemetry(renderer, scene, perfProfile, bloomPass);
+  const perfTelemetry = attachPerfTelemetry(renderer, scene, perfProfile, bloomPass, () => ({
+    ...endlessWorld.getChunkStats(),
+    interiorHighPolyVisible
+  }));
 
   let hudHidden = false;
 
@@ -204,7 +227,7 @@ function init() {
   });
 
   // Floating-origin endless track mileage (trainGroup fixed at Z=0, worldGroup shifts by +distanceMeters)
-  let distanceMeters = 0;
+  let distanceMeters = initialDistanceMeters;
 
   const clock = new THREE.Clock();
 
@@ -221,20 +244,20 @@ function init() {
     distanceMeters += activeSpeed * dt;
     const travelZ = -distanceMeters; // signed forward travel along -Z for wheel & rod phase
 
-    // 3. Update slow day-night cycle & stream seamless curved chunks + station boarding
+    // 3. Update slow day-night & 30-min season cycle, stream seamless curved chunks & station boarding
     const activeSpecBefore = gameCamera.getActiveSpec();
     atmosphere.update(elapsed, activeSpecBefore.mode === 'exterior');
+    const dayState = atmosphere.getDayState();
     endlessWorld.update(
       elapsed,
       distanceMeters,
       scene.fog ? scene.fog.density : 0.0035,
-      atmosphere.getDayState()
+      dayState
     );
     stationSystem.update(dt, distanceMeters, trainController.getSpeedKmh());
 
-    // 4. Articulate train consist along curved track & update interior details, camera, audio
+    // 4. Articulate train consist along curved track & update interior load balancer, camera, audio
     diningCarGroup.rotation.y = getTrackYaw(travelZ);
-    livingDetails.update(dt, elapsed);
     const activeSpec = gameCamera.getActiveSpec();
     exteriorTrain.update(
       dt,
@@ -244,12 +267,24 @@ function init() {
       activeSpec.showExteriorFX,
       trainController.isWhistleActive(),
       trainController.getRegulator(),
-      { sampleTrackArcPoint }
+      { sampleTrackArcPoint, seasonWinter: dayState.seasonWinter }
     );
     gameCamera.update(dt, {
       diningCarGroup,
       locoGroup: exteriorTrain.locoGroup
     });
+    interiorHighPolyVisible = updateDiningInteriorVisibility({
+      camera,
+      diningCarGroup,
+      activeSpec,
+      targetSpec: gameCamera.getTargetSpec(),
+      isTransitioning: gameCamera.isTransitioning(),
+      interiorGroups,
+      exteriorGlowGroup: exteriorTrain.diningExteriorWindowGlow
+    });
+    if (interiorHighPolyVisible) {
+      livingDetails.update(dt, elapsed);
+    }
 
     if (interactPromptEl) {
       if (activeSpec.id === 'walk' && !hudHidden) {
