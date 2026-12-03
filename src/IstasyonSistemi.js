@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { attachSnowAndWindowLight, scaleWorldStoneUVs } from './KanyonVeViyaduk.js';
+import { attachExteriorAerialFog, attachSnowAndWindowLight, scaleWorldStoneUVs } from './KanyonVeViyaduk.js';
 
 export const STATION_NAMES = [
   'KANYON GEÇİDİ',
@@ -443,6 +443,9 @@ export function buildStationAssembly(stationName, stationIndex, { stoneMat, ston
     roughness: 0.72,
     metalness: 0.06
   });
+  if (snowUniforms) {
+    attachExteriorAerialFog(cabinWallMat, snowUniforms);
+  }
   const cabinGeo = new THREE.ExtrudeGeometry(
     (() => {
       const s = new THREE.Shape();

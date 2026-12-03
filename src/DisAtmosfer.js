@@ -13,8 +13,8 @@ export const WORLD_CONFIG = {
   viaductLength: 260,
   viaductHalfLen: 130,
   sunDirection: new THREE.Vector3(-0.88, 0.14, -0.45).normalize(),
-  fogColorHex: 0xd69268,
-  exteriorFogDensity: 0.0035,
+  fogColorHex: 0xf3c18c,
+  exteriorFogDensity: 0.0074,
   interiorFogDensity: 0.00038,
   dayCycleSeconds: 360.0,
   seasonCycleSeconds: SEASON_CYCLE_SECONDS
@@ -29,8 +29,8 @@ const DAY_KEYFRAMES = [
     mid: new THREE.Color(0.68, 0.31, 0.36),
     horizon: new THREE.Color(1.0, 0.62, 0.3),
     valley: new THREE.Color(0.56, 0.28, 0.18),
-    fogColor: new THREE.Color(0xd69268),
-    fogDensity: 0.0035,
+    fogColor: new THREE.Color(0.90, 0.54, 0.27),
+    fogDensity: 0.0074,
     sunDir: new THREE.Vector3(-0.88, 0.14, -0.45).normalize(),
     sunColor: new THREE.Color(0xffb563),
     sunIntensity: 3.0,
@@ -53,8 +53,8 @@ const DAY_KEYFRAMES = [
     mid: new THREE.Color(0.145, 0.155, 0.38),
     horizon: new THREE.Color(0.30, 0.25, 0.48),
     valley: new THREE.Color(0.12, 0.12, 0.24),
-    fogColor: new THREE.Color(0x3a345c),
-    fogDensity: 0.0031,
+    fogColor: new THREE.Color(0.255, 0.215, 0.42),
+    fogDensity: 0.0070,
     sunDir: new THREE.Vector3(-0.62, 0.34, -0.55).normalize(),
     sunColor: new THREE.Color(0x8fa8ff),
     sunIntensity: 1.55,
@@ -77,8 +77,8 @@ const DAY_KEYFRAMES = [
     mid: new THREE.Color(0.80, 0.48, 0.50),
     horizon: new THREE.Color(1.02, 0.74, 0.54),
     valley: new THREE.Color(0.68, 0.46, 0.38),
-    fogColor: new THREE.Color(0xe2a888),
-    fogDensity: 0.0039,
+    fogColor: new THREE.Color(0.93, 0.67, 0.50),
+    fogDensity: 0.0078,
     sunDir: new THREE.Vector3(0.78, 0.18, -0.52).normalize(),
     sunColor: new THREE.Color(0xffcca0),
     sunIntensity: 2.65,
@@ -101,8 +101,8 @@ const DAY_KEYFRAMES = [
     mid: new THREE.Color(0.48, 0.54, 0.74),
     horizon: new THREE.Color(0.96, 0.80, 0.56),
     valley: new THREE.Color(0.64, 0.52, 0.38),
-    fogColor: new THREE.Color(0xd9b890),
-    fogDensity: 0.0029,
+    fogColor: new THREE.Color(0.88, 0.73, 0.52),
+    fogDensity: 0.0068,
     sunDir: new THREE.Vector3(-0.55, 0.44, -0.45).normalize(),
     sunColor: new THREE.Color(0xffe0a8),
     sunIntensity: 3.1,
@@ -147,9 +147,9 @@ const WINTER_DAY_PALETTE = {
   zenith: new THREE.Color(0.032, 0.062, 0.21),
   mid: new THREE.Color(0.24, 0.28, 0.49),
   horizon: new THREE.Color(0.84, 0.72, 0.76),
-  valley: new THREE.Color(0.22, 0.28, 0.42),
-  fogColor: new THREE.Color(0xa6bbd4),
-  fogDensity: 0.00335,
+  valley: new THREE.Color(0.24, 0.29, 0.43),
+  fogColor: new THREE.Color(0.69, 0.62, 0.70),
+  fogDensity: 0.0076,
   sunColor: new THREE.Color(0xffe1cf),
   sunShaderColor: new THREE.Vector3(1.42, 1.18, 1.05),
   hemiSky: new THREE.Color(0x8da9d8),
@@ -168,8 +168,8 @@ const WINTER_NIGHT_PALETTE = {
   mid: new THREE.Color(0.11, 0.15, 0.34),
   horizon: new THREE.Color(0.28, 0.32, 0.52),
   valley: new THREE.Color(0.10, 0.14, 0.26),
-  fogColor: new THREE.Color(0x46547a),
-  fogDensity: 0.0031,
+  fogColor: new THREE.Color(0.235, 0.275, 0.455),
+  fogDensity: 0.0072,
   sunColor: new THREE.Color(0x9eb8ff),
   sunShaderColor: new THREE.Vector3(0.76, 0.90, 1.40),
   hemiSky: new THREE.Color(0x5b73b4),
@@ -210,6 +210,7 @@ function createGoldenSunsetSky(sunDir) {
       uMidCol: { value: DAY_KEYFRAMES[0].mid.clone() },
       uHorizonCol: { value: DAY_KEYFRAMES[0].horizon.clone() },
       uValleyCol: { value: DAY_KEYFRAMES[0].valley.clone() },
+      uFogColor: { value: DAY_KEYFRAMES[0].fogColor.clone() },
       uStarVisibility: { value: 0.0 },
       uTwilight: { value: 0.0 },
       uWinter: { value: 0.0 }
@@ -229,6 +230,7 @@ function createGoldenSunsetSky(sunDir) {
       uniform vec3 uMidCol;
       uniform vec3 uHorizonCol;
       uniform vec3 uValleyCol;
+      uniform vec3 uFogColor;
       uniform float uStarVisibility;
       uniform float uTwilight;
       uniform float uWinter;
@@ -267,6 +269,8 @@ function createGoldenSunsetSky(sunDir) {
         if (h < 0.01) {
           col = mix(uHorizonCol, uValleyCol, smoothstep(0.01, -0.22, h));
         }
+        float horizonMist = smoothstep(-0.18, -0.01, h) * (1.0 - smoothstep(-0.01, 0.085, h));
+        col = mix(col, uFogColor, horizonMist * 0.48);
 
         // Solar Mie corona & glowing disc (softens gracefully into gentle lunar halo at twilight & frost-rose in winter)
         float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
@@ -897,6 +901,7 @@ export function createExteriorAtmosphere(scene, { seasonTimeOffset = 0.0 } = {})
     skyMat.uniforms.uMidCol.value.copy(dayState.skyMid);
     skyMat.uniforms.uHorizonCol.value.copy(dayState.skyHorizon);
     skyMat.uniforms.uValleyCol.value.copy(wValleyTmp);
+    skyMat.uniforms.uFogColor.value.copy(dayState.fogColor);
     skyMat.uniforms.uStarVisibility.value = dayState.starVisibility;
     skyMat.uniforms.uTwilight.value = dayState.twilightFactor;
     skyMat.uniforms.uWinter.value = w;
@@ -946,6 +951,7 @@ export function createExteriorAtmosphere(scene, { seasonTimeOffset = 0.0 } = {})
     setSeasonTimeOffset(offsetSec) {
       if (Number.isFinite(offsetSec)) defaultSeasonOffset = offsetSec;
     },
+    getExteriorFogDensity: () => scene.userData.currentExteriorFogDensity ?? dayState.fogDensity,
     getDayState: () => dayState,
     update(elapsedTime, isExterior = true, overrideSeasonOffset = null) {
       isExteriorDustVisible = isExterior;

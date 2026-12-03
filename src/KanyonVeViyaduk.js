@@ -403,6 +403,123 @@ const TRAIN_WINDOW_LIGHT_GLSL = /* glsl */ `
   }
 `;
 
+export const AERIAL_FOG_GLSL = /* glsl */ `
+  vec3 computeAerialFog(
+    vec3 baseRgb,
+    vec3 worldPos,
+    float fogDepth,
+    vec3 fogColor,
+    float fogDensity,
+    vec3 sunDir,
+    float twilight,
+    float winter,
+    float riverY
+  ) {
+    vec3 viewRay = normalize(worldPos - cameraPosition);
+    float sunScatter = pow(clamp(dot(viewRay, normalize(sunDir)), 0.0, 1.0), 3.0);
+    vec3 warmScatter = mix(vec3(1.16, 0.74, 0.38), vec3(0.94, 0.78, 0.90), winter);
+    vec3 nightScatter = mix(vec3(0.30, 0.36, 0.64), vec3(0.40, 0.48, 0.74), winter);
+    vec3 scatterTint = mix(warmScatter, nightScatter, twilight);
+    float scatterWeight = sunScatter * mix(0.36, 0.16, twilight) * smoothstep(42.0, 175.0, fogDepth);
+    vec3 horizonHazeCol = mix(fogColor, scatterTint, clamp(scatterWeight, 0.0, 0.42));
+
+    float lowValley = 1.0 - smoothstep(riverY - 1.0, riverY + 18.0, worldPos.y);
+    float valleyMist = lowValley * mix(0.08, 0.42, smoothstep(24.0, 115.0, fogDepth));
+    vec3 mistyCol = mix(baseRgb, fogColor * 0.96, valleyMist);
+
+    float expFog = 1.0 - exp(-fogDensity * fogDensity * fogDepth * fogDepth);
+    float farVeil = smoothstep(155.0, 240.0, fogDepth);
+    float backVeil = smoothstep(82.0, 122.0, worldPos.z);
+    float veil = max(farVeil, backVeil * 0.94);
+    float fogFactor = clamp(mix(expFog, 1.0, veil), 0.0, 1.0);
+    return mix(mistyCol, horizonHazeCol, fogFactor);
+  }
+`;
+
+/**
+ * Replaces PBR fog_fragment with sky-matched aerial-perspective haze using shared exterior uniforms,
+ * keeping exterior scenery foggy through dining windows even when interior scene.fog is crisp.
+ */
+export function injectExteriorFogShader(
+  shader,
+  sharedUniforms,
+  worldPosExpr = 'vExtWorldPos',
+  winterExpr = 'uExtWinter'
+) {
+  if (!sharedUniforms?.uFogColor || !sharedUniforms?.uFogDensity || !sharedUniforms?.uSunDir) return;
+  shader.uniforms.uExtFogColor = sharedUniforms.uFogColor;
+  shader.uniforms.uExtFogDensity = sharedUniforms.uFogDensity;
+  shader.uniforms.uExtSunDir = sharedUniforms.uSunDir;
+  shader.uniforms.uExtTwilight = sharedUniforms.uTwilight || { value: 0.0 };
+  shader.uniforms.uExtRiverY = sharedUniforms.uRiverY || { value: WORLD_CONFIG.riverY };
+  if (winterExpr === 'uExtWinter') {
+    shader.uniforms.uExtWinter = sharedUniforms.uWinter || { value: 0.0 };
+  }
+
+  shader.fragmentShader =
+    `
+    uniform vec3 uExtFogColor;
+    uniform float uExtFogDensity;
+    uniform vec3 uExtSunDir;
+    uniform float uExtTwilight;
+    uniform float uExtRiverY;
+    ${winterExpr === 'uExtWinter' ? 'uniform float uExtWinter;' : ''}
+    ${AERIAL_FOG_GLSL}
+    ` + shader.fragmentShader;
+
+  shader.fragmentShader = shader.fragmentShader.replace(
+    '#include <fog_fragment>',
+    `
+    #ifdef USE_FOG
+      gl_FragColor.rgb = computeAerialFog(
+        gl_FragColor.rgb,
+        ${worldPosExpr},
+        vFogDepth,
+        uExtFogColor,
+        uExtFogDensity,
+        uExtSunDir,
+        uExtTwilight,
+        ${winterExpr},
+        uExtRiverY
+      );
+    #endif
+    `
+  );
+}
+
+/**
+ * Attaches sky-matched aerial perspective fog onto a plain exterior MeshStandardMaterial.
+ */
+export function attachExteriorAerialFog(mat, sharedUniforms) {
+  if (!mat || !sharedUniforms?.uFogColor || !sharedUniforms?.uFogDensity) return mat;
+  const baseCacheKey = mat.customProgramCacheKey ? mat.customProgramCacheKey() : '';
+  mat.customProgramCacheKey = () => `${baseCacheKey}_extfog3`;
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader =
+      `
+      varying vec3 vExtWorldPos;
+      ` + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <project_vertex>',
+      `
+      #include <project_vertex>
+      vec4 extWp = vec4(transformed, 1.0);
+      #ifdef USE_INSTANCING
+        extWp = instanceMatrix * extWp;
+      #endif
+      vExtWorldPos = (modelMatrix * extWp).xyz;
+      `
+    );
+    shader.fragmentShader =
+      `
+      varying vec3 vExtWorldPos;
+      ` + shader.fragmentShader;
+    injectExteriorFogShader(shader, sharedUniforms, 'vExtWorldPos', 'uExtWinter');
+  };
+  mat.needsUpdate = true;
+  return mat;
+}
+
 /**
  * Attaches thick procedural bumped snow accumulation + warm train window snow reflections
  * onto any Three.js MeshStandardMaterial (instanced or non-instanced) without extra PointLights.
@@ -574,6 +691,8 @@ export function attachSnowAndWindowLight(
       }
       `
     );
+
+    injectExteriorFogShader(shader, sharedUniforms, 'vSnowWorldPos', 'uSnowWinter');
   };
   mat.needsUpdate = true;
   return mat;
@@ -638,6 +757,8 @@ export function createStratifiedRockMaterial() {
       varying vec3 vBiome;
       varying vec2 vSubBiome;
       varying float vFogDepth;
+
+      ${AERIAL_FOG_GLSL}
 
       float hash3(vec3 p) {
         p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
@@ -812,11 +933,17 @@ export function createStratifiedRockMaterial() {
           lit += vec3(1.52, 0.90, 0.30) * winSpill * upBias * driftSoft * winWinterScale;
         }
 
-        float valleyMist = (1.0 - smoothstep(uRiverY - 1.0, uRiverY + 14.0, vTrackPos.y)) * 0.42;
-        lit = mix(lit, uFogColor * 0.92, valleyMist);
-
-        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-        lit = mix(lit, uFogColor, clamp(fogFactor, 0.0, 1.0));
+        lit = computeAerialFog(
+          lit,
+          vWorldPos,
+          vFogDepth,
+          uFogColor,
+          uFogDensity,
+          uSunDir,
+          uTwilight,
+          uWinter,
+          uRiverY
+        );
 
         gl_FragColor = vec4(lit, 1.0);
       }
@@ -862,6 +989,7 @@ export function createRiverWaterMaterial() {
       uSkyHorizon: { value: new THREE.Color(0.98, 0.60, 0.34) },
       uSkyRose: { value: new THREE.Color(0.66, 0.32, 0.38) },
       uSkyZenith: { value: new THREE.Color(0.12, 0.14, 0.32) },
+      uRiverY: { value: WORLD_CONFIG.riverY },
       uTwilight: { value: 0.0 },
       uWinter: { value: 0.0 },
       uWorldXOffset: { value: 0.0 },
@@ -892,6 +1020,7 @@ export function createRiverWaterMaterial() {
       uniform vec3 uSkyHorizon;
       uniform vec3 uSkyRose;
       uniform vec3 uSkyZenith;
+      uniform float uRiverY;
       uniform float uTwilight;
       uniform float uWinter;
 
@@ -899,6 +1028,8 @@ export function createRiverWaterMaterial() {
       varying vec3 vTrackPos;
       varying vec2 vUv;
       varying float vFogDepth;
+
+      ${AERIAL_FOG_GLSL}
 
       float hash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -967,8 +1098,17 @@ export function createRiverWaterMaterial() {
           col = mix(col, iceCol, iceShelf * 0.72);
         }
 
-        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-        col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+        col = computeAerialFog(
+          col,
+          vWorldPos,
+          vFogDepth,
+          uFogColor,
+          uFogDensity,
+          uSunDir,
+          uTwilight,
+          uWinter,
+          uRiverY
+        );
 
         gl_FragColor = vec4(col, 1.0);
       }

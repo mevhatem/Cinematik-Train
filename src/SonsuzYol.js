@@ -2,11 +2,14 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORLD_CONFIG } from './DisAtmosfer.js';
 import {
+  AERIAL_FOG_GLSL,
+  attachExteriorAerialFog,
   attachSnowAndWindowLight,
   createAshlarStoneTextureSet,
   createBallastAndWoodMaterials,
   createRiverWaterMaterial,
   createStratifiedRockMaterial,
+  injectExteriorFogShader,
   scaleWorldStoneUVs
 } from './KanyonVeViyaduk.js';
 import { STATION_NAMES, buildStationAssembly } from './IstasyonSistemi.js';
@@ -898,7 +901,12 @@ function createSharedChunkAssets(baseMaterials) {
     uTime: windTimeUniform,
     uWorldXOffset: { value: 0.0 },
     uWorldZOffset: { value: 0.0 },
-    uTrackCurveParams: { value: new THREE.Vector3(0, 0, 0) }
+    uTrackCurveParams: { value: new THREE.Vector3(0, 0, 0) },
+    uFogColor: { value: new THREE.Color(WORLD_CONFIG.fogColorHex) },
+    uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity },
+    uSunDir: { value: WORLD_CONFIG.sunDirection.clone() },
+    uTwilight: { value: 0.0 },
+    uRiverY: { value: WORLD_CONFIG.riverY }
   };
 
   const stoneTex = createAshlarStoneTextureSet();
@@ -931,14 +939,17 @@ function createSharedChunkAssets(baseMaterials) {
     { snowThreshold: 0.32, snowStrength: 1.0, windowLightScale: 1.15 }
   );
 
-  const darkTunnelMat = new THREE.MeshStandardMaterial({
-    color: 0x1b1715,
-    normalMap: stoneTex.normalMap,
-    normalScale: new THREE.Vector2(0.85, 0.85),
-    roughness: 0.92,
-    metalness: 0.05,
-    side: THREE.DoubleSide
-  });
+  const darkTunnelMat = attachExteriorAerialFog(
+    new THREE.MeshStandardMaterial({
+      color: 0x1b1715,
+      normalMap: stoneTex.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 0.92,
+      metalness: 0.05,
+      side: THREE.DoubleSide
+    }),
+    snowUniforms
+  );
 
   const { ballastMat, sleeperMat, steelRailMat } = createBallastAndWoodMaterials();
   attachSnowAndWindowLight(ballastMat, snowUniforms, {
@@ -951,6 +962,7 @@ function createSharedChunkAssets(baseMaterials) {
     snowStrength: 0.62,
     windowLightScale: 0.85
   });
+  attachExteriorAerialFog(steelRailMat, snowUniforms);
 
   const boulderGeo = createSculptedBoulderGeo();
   const boulderMat = attachSnowAndWindowLight(
@@ -1132,12 +1144,15 @@ function createSharedChunkAssets(baseMaterials) {
   tunnelPortalGeo.translate(0, 0, -1.1);
   scaleWorldStoneUVs(tunnelPortalGeo, 0.28);
 
-  const lanternGlowMat = new THREE.MeshStandardMaterial({
-    color: 0xffd284,
-    emissive: new THREE.Color(0xff9b34),
-    emissiveIntensity: 1.6,
-    roughness: 0.3
-  });
+  const lanternGlowMat = attachExteriorAerialFog(
+    new THREE.MeshStandardMaterial({
+      color: 0xffd284,
+      emissive: new THREE.Color(0xff9b34),
+      emissiveIntensity: 1.6,
+      roughness: 0.3
+    }),
+    snowUniforms
+  );
 
   // --- Biome InstancedMesh Shared Geometries & Materials ---
   const attachTreeSway = (mat, swayAmp = 0.085, { snowBoughs = false } = {}) => {
@@ -1242,12 +1257,16 @@ function createSharedChunkAssets(baseMaterials) {
         totalEmissiveRadiance += vec3(0.08, 0.13, 0.24) * pineSnowMask * 0.42;
         `
       );
+      injectExteriorFogShader(shader, snowUniforms, 'vTreeWorldPos', 'uWinter');
     };
     return mat;
   };
 
   const pineTrunkGeo = createCurvedPineTrunkGeo();
-  const pineTrunkMat = new THREE.MeshStandardMaterial({ color: 0x422a1c, roughness: 0.92, metalness: 0.02 });
+  const pineTrunkMat = attachExteriorAerialFog(
+    new THREE.MeshStandardMaterial({ color: 0x422a1c, roughness: 0.92, metalness: 0.02 }),
+    snowUniforms
+  );
   const pineCanopyGeo = createOrganicPineCanopyGeo();
   const pineCanopyMat = attachTreeSway(
     new THREE.MeshStandardMaterial({
@@ -1262,7 +1281,10 @@ function createSharedChunkAssets(baseMaterials) {
   );
 
   const blossomTrunkGeo = createBranchingTreeTrunkGeo();
-  const blossomTrunkMat = new THREE.MeshStandardMaterial({ color: 0x4c3428, roughness: 0.90, metalness: 0.02 });
+  const blossomTrunkMat = attachExteriorAerialFog(
+    new THREE.MeshStandardMaterial({ color: 0x4c3428, roughness: 0.90, metalness: 0.02 }),
+    snowUniforms
+  );
   const blossomCanopyGeo = createBlossomCanopyGeo();
   const blossomCanopyMat = attachTreeSway(
     new THREE.MeshStandardMaterial({
@@ -1286,7 +1308,10 @@ function createSharedChunkAssets(baseMaterials) {
       uWorldZOffset: snowUniforms.uWorldZOffset,
       uTrackCurveParams: snowUniforms.uTrackCurveParams,
       uFogColor: { value: new THREE.Color(WORLD_CONFIG.fogColorHex) },
-      uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity }
+      uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity },
+      uSunDir: snowUniforms.uSunDir,
+      uTwilight: snowUniforms.uTwilight,
+      uRiverY: snowUniforms.uRiverY
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
@@ -1306,18 +1331,24 @@ function createSharedChunkAssets(baseMaterials) {
           vColor = vec3(1.0);
         #endif
 
+        vec4 baseLocal = vec4(0.0, 0.0, 0.0, 1.0);
         vec4 localPos = vec4(position, 1.0);
         localPos.y *= mix(1.0, 0.24, smoothstep(0.18, 0.78, uWinter));
         #ifdef USE_INSTANCING
+          baseLocal = instanceMatrix * baseLocal;
           localPos = instanceMatrix * localPos;
         #endif
+
+        vec4 baseWp = modelMatrix * baseLocal;
+        float grassFade = smoothstep(138.0, 92.0, length(baseWp.xyz - cameraPosition));
+        localPos.y = mix(baseLocal.y - 0.06, localPos.y, grassFade);
 
         vec4 wp = modelMatrix * localPos;
         vec3 trackPos = vec3(wp.x + uWorldXOffset, wp.y, wp.z - uWorldZOffset);
 
         float windWave = sin(trackPos.x * 0.24 + trackPos.z * 0.18 + uTime * 1.6);
         float gust = cos(trackPos.x * 0.11 - trackPos.z * 0.14 + uTime * 0.95) * 0.35;
-        float bend = vTip * vTip * (0.19 * windWave + 0.08 * gust) * mix(1.0, 0.35, uWinter);
+        float bend = vTip * vTip * (0.19 * windWave + 0.08 * gust) * mix(1.0, 0.35, uWinter) * grassFade;
         wp.x += bend;
         wp.z += bend * 0.45;
         wp.y -= abs(bend) * 0.16;
@@ -1333,10 +1364,15 @@ function createSharedChunkAssets(baseMaterials) {
       uniform float uFogDensity;
       uniform float uWinter;
       uniform vec3 uTrackCurveParams;
+      uniform vec3 uSunDir;
+      uniform float uTwilight;
+      uniform float uRiverY;
       varying float vTip;
       varying vec3 vColor;
       varying vec3 vWorldPos;
       varying float vFogDepth;
+
+      ${AERIAL_FOG_GLSL}
 
       void main() {
         vec3 baseCol = vec3(0.025, 0.195, 0.042);
@@ -1363,8 +1399,19 @@ function createSharedChunkAssets(baseMaterials) {
           }
         }
 
-        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-        col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+        float farFade = smoothstep(138.0, 92.0, vFogDepth);
+        col = computeAerialFog(
+          col,
+          vWorldPos,
+          vFogDepth,
+          uFogColor,
+          uFogDensity,
+          uSunDir,
+          uTwilight,
+          uWinter,
+          uRiverY
+        );
+        col = mix(uFogColor, col, mix(0.32, 1.0, farFade));
         gl_FragColor = vec4(col, 1.0);
       }
     `
@@ -1377,13 +1424,17 @@ function createSharedChunkAssets(baseMaterials) {
       uTime: windTimeUniform,
       uWinter: snowUniforms.uWinter,
       uFogColor: { value: new THREE.Color(WORLD_CONFIG.fogColorHex) },
-      uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity }
+      uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity },
+      uSunDir: snowUniforms.uSunDir,
+      uTwilight: snowUniforms.uTwilight,
+      uRiverY: snowUniforms.uRiverY
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
       attribute float aSeed;
       attribute vec3 aColor;
       varying vec3 vColor;
+      varying vec3 vWorldPos;
       varying float vFogDepth;
       varying float vAlpha;
 
@@ -1396,9 +1447,10 @@ function createSharedChunkAssets(baseMaterials) {
         p.z += cos(driftT * 0.65 + p.x * 0.07) * 2.8;
 
         vec4 wp = modelMatrix * vec4(p, 1.0);
+        vWorldPos = wp.xyz;
         vec4 mvPos = viewMatrix * wp;
         vFogDepth = -mvPos.z;
-        vAlpha = 0.78 * (1.0 - smoothstep(45.0, 130.0, vFogDepth));
+        vAlpha = 0.78 * (1.0 - smoothstep(45.0, 128.0, vFogDepth));
         gl_PointSize = clamp((165.0 / max(1.0, vFogDepth)) * (0.8 + aSeed * 0.7), 2.5, 11.0);
         gl_Position = projectionMatrix * mvPos;
       }
@@ -1407,9 +1459,15 @@ function createSharedChunkAssets(baseMaterials) {
       uniform vec3 uFogColor;
       uniform float uFogDensity;
       uniform float uWinter;
+      uniform vec3 uSunDir;
+      uniform float uTwilight;
+      uniform float uRiverY;
       varying vec3 vColor;
+      varying vec3 vWorldPos;
       varying float vFogDepth;
       varying float vAlpha;
+
+      ${AERIAL_FOG_GLSL}
 
       void main() {
         float seasonVis = 1.0 - smoothstep(0.12, 0.72, uWinter);
@@ -1419,8 +1477,17 @@ function createSharedChunkAssets(baseMaterials) {
         float d = length(c);
         if (d > 0.5) discard;
         float soft = smoothstep(0.5, 0.1, d);
-        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-        vec3 col = mix(vColor, uFogColor, clamp(fogFactor, 0.0, 1.0));
+        vec3 col = computeAerialFog(
+          vColor,
+          vWorldPos,
+          vFogDepth,
+          uFogColor,
+          uFogDensity,
+          uSunDir,
+          uTwilight,
+          uWinter,
+          uRiverY
+        );
         gl_FragColor = vec4(col, soft * vAlpha * seasonVis);
       }
     `
@@ -1517,7 +1584,10 @@ function createSharedChunkAssets(baseMaterials) {
   upperGableShape.closePath();
   const houseUpperGeo = new THREE.ExtrudeGeometry(upperGableShape, { depth: 4.3, bevelEnabled: false });
   houseUpperGeo.translate(0, 0, -2.15);
-  const houseUpperMat = new THREE.MeshStandardMaterial({ color: 0xead8b8, roughness: 0.82, metalness: 0.03 });
+  const houseUpperMat = attachExteriorAerialFog(
+    new THREE.MeshStandardMaterial({ color: 0xead8b8, roughness: 0.82, metalness: 0.03 }),
+    snowUniforms
+  );
 
   const timberParts = [];
   for (const sx of [-2.41, 2.41]) {
@@ -1557,7 +1627,10 @@ function createSharedChunkAssets(baseMaterials) {
   }
   const houseTimberGeo = mergeStaticGeometries(timberParts);
   for (const g of timberParts) g.dispose();
-  const houseTimberMat = new THREE.MeshStandardMaterial({ color: 0x3b2214, roughness: 0.88, metalness: 0.04 });
+  const houseTimberMat = attachExteriorAerialFog(
+    new THREE.MeshStandardMaterial({ color: 0x3b2214, roughness: 0.88, metalness: 0.04 }),
+    snowUniforms
+  );
 
   const roofShape = new THREE.Shape();
   roofShape.moveTo(-3.05, 2.95);
@@ -1603,12 +1676,15 @@ function createSharedChunkAssets(baseMaterials) {
   }
   const houseWinGeo = mergeStaticGeometries(winParts);
   for (const g of winParts) g.dispose();
-  const houseWinMat = new THREE.MeshStandardMaterial({
-    color: 0xffd584,
-    emissive: new THREE.Color(0xffba48),
-    emissiveIntensity: 2.15,
-    roughness: 0.25
-  });
+  const houseWinMat = attachExteriorAerialFog(
+    new THREE.MeshStandardMaterial({
+      color: 0xffd584,
+      emissive: new THREE.Color(0xffba48),
+      emissiveIntensity: 2.15,
+      roughness: 0.25
+    }),
+    snowUniforms
+  );
 
   // Wooden Post-and-Rail Fence
   const fPost = new THREE.BoxGeometry(0.15, 1.42, 0.15);
@@ -1648,11 +1724,15 @@ function createSharedChunkAssets(baseMaterials) {
       uTime: windTimeUniform,
       uFogColor: { value: new THREE.Color(WORLD_CONFIG.fogColorHex) },
       uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity },
-      uTwilight: { value: 0.0 }
+      uTwilight: { value: 0.0 },
+      uSunDir: snowUniforms.uSunDir,
+      uWinter: snowUniforms.uWinter,
+      uRiverY: snowUniforms.uRiverY
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
       attribute float aOrbitSeed;
+      varying vec3 vWorldPos;
       varying float vFogDepth;
 
       void main() {
@@ -1670,7 +1750,9 @@ function createSharedChunkAssets(baseMaterials) {
         localPos.z += sin(orbitA) * 10.0;
         localPos.y += sin(uTime * 0.45 + aOrbitSeed * 12.0) * 1.4;
 
-        vec4 mvPos = viewMatrix * modelMatrix * localPos;
+        vec4 wp = modelMatrix * localPos;
+        vWorldPos = wp.xyz;
+        vec4 mvPos = viewMatrix * wp;
         vFogDepth = -mvPos.z;
         gl_Position = projectionMatrix * mvPos;
       }
@@ -1679,11 +1761,28 @@ function createSharedChunkAssets(baseMaterials) {
       uniform vec3 uFogColor;
       uniform float uFogDensity;
       uniform float uTwilight;
+      uniform vec3 uSunDir;
+      uniform float uWinter;
+      uniform float uRiverY;
+      varying vec3 vWorldPos;
       varying float vFogDepth;
+
+      ${AERIAL_FOG_GLSL}
+
       void main() {
         vec3 birdCol = mix(vec3(0.14, 0.09, 0.11), vec3(0.06, 0.07, 0.14), uTwilight);
-        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-        gl_FragColor = vec4(mix(birdCol, uFogColor, clamp(fogFactor * 0.85, 0.0, 1.0)), 1.0);
+        vec3 col = computeAerialFog(
+          birdCol,
+          vWorldPos,
+          vFogDepth,
+          uFogColor,
+          uFogDensity,
+          uSunDir,
+          uTwilight,
+          uWinter,
+          uRiverY
+        );
+        gl_FragColor = vec4(col, 1.0);
       }
     `
   });
@@ -1736,7 +1835,8 @@ function createSharedChunkAssets(baseMaterials) {
         float nightBoost = mix(0.20, 1.35, smoothstep(0.0, 0.85, uTwilight));
         vec3 col = vec3(1.18, 0.92, 0.36) * glow * vPulse * nightBoost * seasonVis;
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-        float alpha = glow * vPulse * nightBoost * seasonVis * (1.0 - clamp(fogFactor, 0.0, 0.92));
+        float farFade = 1.0 - smoothstep(80.0, 128.0, vFogDepth);
+        float alpha = glow * vPulse * nightBoost * seasonVis * (1.0 - clamp(fogFactor, 0.0, 0.92)) * farFade;
         gl_FragColor = vec4(col, alpha);
       }
     `
@@ -1751,14 +1851,20 @@ function createSharedChunkAssets(baseMaterials) {
       uTime: windTimeUniform,
       uFogColor: { value: new THREE.Color(WORLD_CONFIG.fogColorHex) },
       uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity },
-      uTwilight: { value: 0.0 }
+      uTwilight: { value: 0.0 },
+      uSunDir: snowUniforms.uSunDir,
+      uWinter: snowUniforms.uWinter,
+      uRiverY: snowUniforms.uRiverY
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
+      varying vec3 vWorldPos;
       varying float vFogDepth;
       void main() {
         vUv = uv;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vec4 mvPos = viewMatrix * wp;
         vFogDepth = -mvPos.z;
         gl_Position = projectionMatrix * mvPos;
       }
@@ -1768,8 +1874,14 @@ function createSharedChunkAssets(baseMaterials) {
       uniform vec3 uFogColor;
       uniform float uFogDensity;
       uniform float uTwilight;
+      uniform vec3 uSunDir;
+      uniform float uWinter;
+      uniform float uRiverY;
       varying vec2 vUv;
+      varying vec3 vWorldPos;
       varying float vFogDepth;
+
+      ${AERIAL_FOG_GLSL}
 
       float hash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -1795,8 +1907,17 @@ function createSharedChunkAssets(baseMaterials) {
         vec3 foamCol  = mix(vec3(1.08, 0.94, 0.84), vec3(0.74, 0.82, 0.98), uTwilight);
         vec3 col = mix(waterCol, foamCol, clamp(foam * 0.8 + baseSpray * 0.7, 0.0, 1.0));
 
-        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-        col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+        col = computeAerialFog(
+          col,
+          vWorldPos,
+          vFogDepth,
+          uFogColor,
+          uFogDensity,
+          uSunDir,
+          uTwilight,
+          uWinter,
+          uRiverY
+        );
         float alpha = sideFade * (0.42 + foam * 0.45 + baseSpray * 0.35);
         gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
       }
@@ -1828,15 +1949,30 @@ function createSharedChunkAssets(baseMaterials) {
   insL.dispose();
   insR.dispose();
 
-  const telePoleMat = new THREE.MeshStandardMaterial({ color: 0x4f3522, roughness: 0.9, metalness: 0.02 });
-  const teleInsMat = new THREE.MeshStandardMaterial({ color: 0xebe6da, roughness: 0.3, metalness: 0.1 });
+  const telePoleMat = attachExteriorAerialFog(
+    new THREE.MeshStandardMaterial({ color: 0x4f3522, roughness: 0.9, metalness: 0.02 }),
+    snowUniforms
+  );
+  const teleInsMat = attachExteriorAerialFog(
+    new THREE.MeshStandardMaterial({ color: 0xebe6da, roughness: 0.3, metalness: 0.1 }),
+    snowUniforms
+  );
   const wireMat = new THREE.LineBasicMaterial({ color: 0x1a1514, transparent: true, opacity: 0.85 });
 
   // 9) Windmill & Pier/Rowboat Shared Materials + Smooth Curved Bell Roof Cupola (no ConeGeometry)
   const windmillStoneMat = stoneMat;
-  const windmillWoodMat = new THREE.MeshStandardMaterial({ color: 0x5c3c28, roughness: 0.86, metalness: 0.04 });
-  const windmillSailMat = new THREE.MeshStandardMaterial({ color: 0xf0e0c2, roughness: 0.82, side: THREE.DoubleSide });
-  const boatWoodMat = new THREE.MeshStandardMaterial({ color: 0x4e2d1a, roughness: 0.82, metalness: 0.04 });
+  const windmillWoodMat = attachExteriorAerialFog(
+    new THREE.MeshStandardMaterial({ color: 0x5c3c28, roughness: 0.86, metalness: 0.04 }),
+    snowUniforms
+  );
+  const windmillSailMat = attachExteriorAerialFog(
+    new THREE.MeshStandardMaterial({ color: 0xf0e0c2, roughness: 0.82, side: THREE.DoubleSide }),
+    snowUniforms
+  );
+  const boatWoodMat = attachExteriorAerialFog(
+    new THREE.MeshStandardMaterial({ color: 0x4e2d1a, roughness: 0.82, metalness: 0.04 }),
+    snowUniforms
+  );
   const windmillCapGeo = new THREE.LatheGeometry(
     [
       new THREE.Vector2(1.56, -1.15),
@@ -1852,7 +1988,10 @@ function createSharedChunkAssets(baseMaterials) {
 
   const lanternPostGeo = new THREE.CylinderGeometry(0.055, 0.09, 3.1, 6);
   lanternPostGeo.translate(0, 1.25, 0);
-  const lanternPostMat = new THREE.MeshStandardMaterial({ color: 0x22201e, roughness: 0.6, metalness: 0.65 });
+  const lanternPostMat = attachExteriorAerialFog(
+    new THREE.MeshStandardMaterial({ color: 0x22201e, roughness: 0.6, metalness: 0.65 }),
+    snowUniforms
+  );
   const lanternBulbGeo = new THREE.SphereGeometry(0.18, 8, 8);
   lanternBulbGeo.translate(0, 2.85, 0);
 
@@ -2051,6 +2190,7 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
   // --- 1. Alpine Village Cottages, Curved Trackside Fences & Warm Street Lanterns ---
   const placedHouses = [];
   const fenceTransforms = [];
+  const microDetailMeshes = [];
 
   if (biome === 'town' || isGroundBiome(biome)) {
     for (let f = 0; f < 50; f++) {
@@ -2195,6 +2335,7 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
     }
     finalizeInstancedBounds(fenceInst, 1.5);
     group.add(fenceInst);
+    microDetailMeshes.push(fenceInst);
   }
 
   // --- 2A. Organic Clustered Alpine Pines (clear of +X camera corridor dx in [-0.5..+32.5]) ---
@@ -2469,6 +2610,7 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
       }
       finalizeInstancedBounds(grassInst, 3.5);
       group.add(grassInst);
+      microDetailMeshes.push(grassInst);
     }
   }
 
@@ -2541,6 +2683,7 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
       finalizeInstancedBounds(stemInst, 2.0);
       finalizeInstancedBounds(bloomInst, 2.0);
       group.add(stemInst, bloomInst);
+      microDetailMeshes.push(stemInst, bloomInst);
     }
   }
 
@@ -2583,6 +2726,7 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
     const petalPoints = new THREE.Points(petalGeo, assets.petalMat);
     petalPoints.frustumCulled = true;
     group.add(petalPoints);
+    microDetailMeshes.push(petalPoints);
   }
 
   // --- 4. Roadside Wooden Telegraph Poles & Sagging Catenary Wires (-X shoulder, 30m pitch, skip tunnels) ---
@@ -2735,6 +2879,7 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
     const fPoints = new THREE.Points(fGeo, assets.fireflyMat);
     fPoints.frustumCulled = true;
     group.add(fPoints);
+    microDetailMeshes.push(fPoints);
   }
 
   // --- 7. Unique Seeded Landmarks (Waterfall, Turning Windmills, Lakeside Pier & Bobbing Rowboat) ---
@@ -2945,7 +3090,7 @@ function populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, 
     }
   }
 
-  return animatedLandmarks;
+  return { animatedLandmarks, microDetailMeshes };
 }
 
 /**
@@ -3371,7 +3516,16 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
   }
 
   // 5. Biome Props, Telegraph Poles, Birds, Fireflies & Seeded Landmarks
-  const animatedLandmarks = populateBiomeProps(chunkIndex, biome, arch, zCenter, stTrackZ, assets, group);
+  const { animatedLandmarks, microDetailMeshes } = populateBiomeProps(
+    chunkIndex,
+    biome,
+    arch,
+    zCenter,
+    stTrackZ,
+    assets,
+    group
+  );
+  group.userData.microDetailMeshes = microDetailMeshes;
 
   // Ensure every chunk mesh/line/points has computed boundingSphere & frustumCulled = true
   group.traverse((obj) => {
@@ -3395,6 +3549,7 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
     biome,
     group,
     animatedLandmarks,
+    microDetailMeshes,
     dispose() {
       disposeObjectResources(group, sharedFilter);
       group.traverse((obj) => {
@@ -3403,6 +3558,7 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
         }
       });
       animatedLandmarks.length = 0;
+      microDetailMeshes.length = 0;
       group.clear();
     }
   };
@@ -3412,7 +3568,7 @@ function buildEndlessChunk(chunkIndex, assets, stationSystem) {
  * Soft Atmospheric GPU Snowfall Particle System (110m x 44m x 130m floating-origin volume).
  * Renders ~2000 flakes on PC and ~900 on mobile; fades smoothly with uWinter.
  */
-function createSnowfallParticles(isMobile = false) {
+function createSnowfallParticles(isMobile = false, snowUniforms = null) {
   const count = isMobile ? 900 : 2000;
   const volW = 110.0;
   const volH = 44.0;
@@ -3439,7 +3595,9 @@ function createSnowfallParticles(isMobile = false) {
       uTravelZ: { value: 0 },
       uWinter: { value: 0 },
       uFogColor: { value: new THREE.Color(WORLD_CONFIG.fogColorHex) },
-      uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity }
+      uFogDensity: { value: WORLD_CONFIG.exteriorFogDensity },
+      uSunDir: snowUniforms ? snowUniforms.uSunDir : { value: WORLD_CONFIG.sunDirection.clone() },
+      uTwilight: snowUniforms ? snowUniforms.uTwilight : { value: 0.0 }
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
@@ -3448,6 +3606,7 @@ function createSnowfallParticles(isMobile = false) {
       attribute float aSeed;
       varying float vAlpha;
       varying float vFogDepth;
+      varying vec3 vWorldPos;
 
       void main() {
         vec3 p = position;
@@ -3464,7 +3623,9 @@ function createSnowfallParticles(isMobile = false) {
           step(-0.6, p.y) * step(p.y, 3.35) *
           step(abs(p.z), 8.6);
 
-        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        vec4 wp = modelMatrix * vec4(p, 1.0);
+        vWorldPos = wp.xyz;
+        vec4 mvPos = viewMatrix * wp;
         vFogDepth = -mvPos.z;
         float distFade = smoothstep(2.2, 7.5, vFogDepth) * (1.0 - smoothstep(42.0, 74.0, vFogDepth));
         float seasonFade = smoothstep(0.03, 0.52, uWinter);
@@ -3476,8 +3637,11 @@ function createSnowfallParticles(isMobile = false) {
     fragmentShader: /* glsl */ `
       uniform vec3 uFogColor;
       uniform float uFogDensity;
+      uniform vec3 uSunDir;
+      uniform float uTwilight;
       varying float vAlpha;
       varying float vFogDepth;
+      varying vec3 vWorldPos;
 
       void main() {
         if (vAlpha <= 0.005) discard;
@@ -3485,8 +3649,11 @@ function createSnowfallParticles(isMobile = false) {
         if (d > 0.5) discard;
         float soft = pow(smoothstep(0.5, 0.04, d), 1.35);
         vec3 snowTint = mix(vec3(0.88, 0.93, 1.00), vec3(1.00, 0.99, 1.00), smoothstep(0.28, 0.0, d));
+        vec3 viewRay = normalize(vWorldPos - cameraPosition);
+        float sunScatter = pow(clamp(dot(viewRay, normalize(uSunDir)), 0.0, 1.0), 3.0);
+        vec3 scatterHaze = mix(uFogColor, mix(vec3(0.95, 0.80, 0.92), vec3(0.42, 0.50, 0.76), uTwilight), sunScatter * 0.35);
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-        vec3 col = mix(snowTint, uFogColor, clamp(fogFactor * 0.65, 0.0, 0.75));
+        vec3 col = mix(snowTint, scatterHaze, clamp(fogFactor * 0.65, 0.0, 0.78));
         gl_FragColor = vec4(col, soft * vAlpha);
       }
     `
@@ -3515,7 +3682,7 @@ export function createEndlessWorld(baseMaterials, stationSystem, { isMobile = fa
   stationSystem?.setScheduleProvider?.(getUpcomingStationMeta);
 
   const assets = createSharedChunkAssets(baseMaterials);
-  const snowfall = createSnowfallParticles(isMobile);
+  const snowfall = createSnowfallParticles(isMobile, assets.snowUniforms);
   worldGroup.add(snowfall.points);
   const activeChunks = new Map();
   let disposedChunksCount = 0;
@@ -3523,7 +3690,7 @@ export function createEndlessWorld(baseMaterials, stationSystem, { isMobile = fa
   function ensureChunksAround(distanceMeters) {
     const currentChunk = Math.floor((64.0 + distanceMeters) / CHUNK_LENGTH);
     const minKeep = currentChunk - 1;
-    const maxKeep = currentChunk + 3;
+    const maxKeep = currentChunk + 2;
 
     for (const [idx, chunk] of activeChunks.entries()) {
       if (idx < minKeep || idx > maxKeep) {
@@ -3542,6 +3709,16 @@ export function createEndlessWorld(baseMaterials, stationSystem, { isMobile = fa
         activeChunks.set(idx, chunk);
       }
     }
+
+    for (const chunk of activeChunks.values()) {
+      const isNearMicro = Math.abs(chunk.chunkIndex - currentChunk) <= 1;
+      if (chunk.microDetailMeshes) {
+        for (const m of chunk.microDetailMeshes) {
+          m.visible = isNearMicro;
+        }
+      }
+    }
+    return currentChunk;
   }
 
   ensureChunksAround(initialDistanceMeters);
@@ -3557,7 +3734,7 @@ export function createEndlessWorld(baseMaterials, stationSystem, { isMobile = fa
       const heroX = getTrackCenterX(heroTrackZ);
       worldGroup.position.set(-heroX, 0, distanceMeters);
       snowfall.points.position.set(heroX, 0, -distanceMeters);
-      ensureChunksAround(distanceMeters);
+      const currentChunk = ensureChunksAround(distanceMeters);
 
       // Floating-origin track slope + curvature near Z = 0 for curved window-spill illumination
       const slope0 = getTrackSlope(heroTrackZ);
@@ -3585,6 +3762,7 @@ export function createEndlessWorld(baseMaterials, stationSystem, { isMobile = fa
       snowfall.mat.uniforms.uTravelZ.value = heroTrackZ;
 
       if (typeof fogDensity === 'number') {
+        assets.snowUniforms.uFogDensity.value = fogDensity;
         assets.rockMat.uniforms.uFogDensity.value = fogDensity;
         assets.waterMat.uniforms.uFogDensity.value = fogDensity;
         assets.grassMat.uniforms.uFogDensity.value = fogDensity;
@@ -3598,6 +3776,9 @@ export function createEndlessWorld(baseMaterials, stationSystem, { isMobile = fa
       if (dayState) {
         const w = dayState.seasonWinter ?? 0.0;
         assets.snowUniforms.uWinter.value = w;
+        assets.snowUniforms.uSunDir.value.copy(dayState.sunDir);
+        assets.snowUniforms.uFogColor.value.copy(dayState.fogColor);
+        assets.snowUniforms.uTwilight.value = dayState.twilightFactor;
         assets.rockMat.uniforms.uWinter.value = w;
         assets.waterMat.uniforms.uWinter.value = w;
         assets.grassMat.uniforms.uWinter.value = w;
@@ -3630,7 +3811,7 @@ export function createEndlessWorld(baseMaterials, stationSystem, { isMobile = fa
       }
 
       for (const chunk of activeChunks.values()) {
-        if (!chunk.animatedLandmarks) continue;
+        if (Math.abs(chunk.chunkIndex - currentChunk) > 1 || !chunk.animatedLandmarks) continue;
         for (const lm of chunk.animatedLandmarks) {
           if (lm.type === 'windmill') {
             lm.hub.rotation.z = elapsedTime * 0.68 + lm.phase;

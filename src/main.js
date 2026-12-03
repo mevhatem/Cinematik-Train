@@ -47,7 +47,7 @@ function init() {
 
   const scene = new THREE.Scene();
 
-  const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 1400);
+  const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 850);
 
   const renderer = new THREE.WebGLRenderer({
     antialias: true,
@@ -251,7 +251,7 @@ function init() {
     endlessWorld.update(
       elapsed,
       distanceMeters,
-      scene.fog ? scene.fog.density : 0.0035,
+      atmosphere.getExteriorFogDensity(),
       dayState
     );
     stationSystem.update(dt, distanceMeters, trainController.getSpeedKmh());
